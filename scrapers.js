@@ -1,80 +1,128 @@
 /**
- * RetroVault Keyless Artwork & Metadata Scrapers (scrapers.js)
+ * RetroVault Keyless & Hybrid Artwork/Metadata Scrapers (scrapers.js)
  *
- * Works out-of-the-box with zero API keys required:
- * 1. Libretro Thumbnails (Regional Boxarts + Full GitHub Repository Fuzzy Tree Index)
- * 2. Same-Origin Cloudflare Pages Function (/api/scrape) for TheGamesDB & ScreenScraper.fr
- * 3. Optional Official APIs (TheGamesDB v1.1 / ScreenScraper v2) if credentials are provided
- * 4. Wikipedia / Wikimedia Commons API (native CORS fallback for offline/static hosting)
+ * Provides zero-configuration scraping for:
+ *  1. Libretro Thumbnails (Regional Boxarts, Titles, Snaps & GitHub Tree Fuzzy Index)
+ *  2. TheGamesDB (Keyless web-search / mirror fallback + optional API v1.1 support)
  */
 (() => {
-  const TGDB_PLATFORM_IDS = {
-    NES: 7,
-    SNES: 6,
-    GB: 4,
-    GBC: 41,
-    GBA: 5,
-    Genesis: 36
-  };
+  'use strict';
 
-  const SS_SYSTEM_IDS = {
-    NES: 3,
-    SNES: 4,
-    GB: 9,
-    GBC: 10,
-    GBA: 12,
-    Genesis: 1
-  };
-
-  const REGION_TAG_PRIORITY = {
-    USA: ['(USA)', '(USA, Europe)', '(World)', '(USA) (Rev 1)', '(USA) (Rev A)', '(USA) (Rev B)', '(Europe)', '(Japan)', '(Japan, USA)', '(Japan, Korea)'],
-    Europe: ['(Europe)', '(USA, Europe)', '(World)', '(Europe) (En,Fr,De)', '(Europe) (En,Fr,De,Es,It)', '(USA)', '(Japan)'],
-    Japan: ['(Japan)', '(Japan, Korea)', '(Japan, USA)', '(Japan) (Rev 1)', '(World)', '(USA, Europe)', '(USA)', '(Europe)'],
+  const REGION_PRIORITY_MAP = {
+    USA: ['(USA)', '(USA, Europe)', '(World)', '(Japan, USA)', '(Europe)', '(Japan)', '(Japan, Korea)'],
+    Europe: ['(Europe)', '(USA, Europe)', '(World)', '(USA)', '(Japan)', '(Japan, Korea)'],
+    Japan: ['(Japan)', '(Japan, Korea)', '(Japan, USA)', '(World)', '(USA)', '(Europe)'],
     World: ['(World)', '(USA, Europe)', '(USA)', '(Europe)', '(Japan)']
   };
 
-  const WIKI_SYSTEM_SUFFIX = {
-    NES: 'video game',
-    SNES: 'video game',
-    GB: 'Game Boy',
-    GBC: 'Game Boy Color',
-    GBA: 'Game Boy Advance',
-    Genesis: 'video game'
+  const TGDB_PLATFORM_SLUGS = {
+    NES: { id: 7, slug: 'nintendo-entertainment-system-nes' },
+    SNES: { id: 6, slug: 'super-nintendo-snes' },
+    GB: { id: 4, slug: 'nintendo-game-boy' },
+    GBC: { id: 41, slug: 'nintendo-game-boy-color' },
+    GBA: { id: 5, slug: 'nintendo-game-boy-advance' },
+    Genesis: { id: 36, slug: 'sega-genesis' }
   };
 
+  // Public CORS-safe proxies for keyless web search fallback when running in a browser
+  const CORS_PROXIES = [
+    (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+    (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`
+  ];
+
+  // In-memory caches to keep scraping fast and avoid duplicate network calls
   const repoTreeCache = new Map();
   const tgdbQueryCache = new Map();
-  const ssQueryCache = new Map();
-  const wikiQueryCache = new Map();
 
-  function normalizeTitleTokens(str) {
+  function normalizeText(str) {
     return String(str || '')
       .toLowerCase()
-      .replace(/\.[^.]+$/, '')
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/\[[^\]]*\]/g, ' ')
       .replace(/\bmegaman\b/g, 'mega man')
-      .replace(/[_:-]+/g, ' ')
+      .replace(/[_-]+/g, ' ')
       .replace(/[^a-z0-9\s]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
   }
 
-  function scoreRegionTag(filename, preferredRegion = 'USA') {
-    const order = REGION_TAG_PRIORITY[preferredRegion] || REGION_TAG_PRIORITY.USA;
-    for (let i = 0; i < order.length; i++) {
-      if (filename.includes(order[i])) return 100 - i * 6;
-    }
-    if (/\(Rev\s/i.test(filename)) return 40;
-    if (/\(Beta|\(Proto|\(Demo|\(Sample/i.test(filename)) return 10;
-    return 30;
+  function tokenize(str) {
+    return normalizeText(str).split(' ').filter(Boolean);
   }
 
+  function computeSimilarityScore(queryTitle, candidateTitle, preferredRegion = 'USA') {
+    const qNorm = normalizeText(queryTitle);
+    const cClean = String(candidateTitle || '').replace(/\s*\([^)]*\)/g, '').replace(/\.png$/i, '');
+    const cNorm = normalizeText(cClean);
+    if (!qNorm || !cNorm) return 0;
+
+    let score = 0;
+    if (qNorm === cNorm) score += 100;
+    else if (cNorm.startsWith(qNorm) || qNorm.startsWith(cNorm)) score += 70;
+    else {
+      const qTokens = new Set(tokenize(qNorm));
+      const cTokens = tokenize(cNorm);
+      let hits = 0;
+      for (const t of cTokens) {
+        if (qTokens.has(t)) hits++;
+      }
+      const union = new Set([...qTokens, ...cTokens]).size || 1;
+      score += Math.round((hits / union) * 65);
+    }
+
+    // Apply regional bonus
+    const tags = REGION_PRIORITY_MAP[preferredRegion] || REGION_PRIORITY_MAP.USA;
+    for (let i = 0; i < tags.length; i++) {
+      if (String(candidateTitle).includes(tags[i])) {
+        score += (tags.length - i) * 5;
+        break;
+      }
+    }
+
+    // Penalize demos, betas, protos, hacks
+    if (/\((Beta|Proto|Demo|Sample|Promo|Unl)\b/i.test(candidateTitle)) {
+      score -= 35;
+    }
+
+    return score;
+  }
+
+  async function fetchWithCorsFallback(targetUrl, timeoutMs = 8500) {
+    // 1. Try direct fetch first
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4000);
+      const directResp = await fetch(targetUrl, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (directResp.ok) return await directResp.text();
+    } catch (e) {
+      // Expected for non-CORS endpoints in browser; fall through to proxies
+    }
+
+    // 2. Try CORS proxies sequentially
+    for (const buildProxy of CORS_PROXIES) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), timeoutMs);
+        const resp = await fetch(buildProxy(targetUrl), { signal: ctrl.signal });
+        clearTimeout(t);
+        if (resp.ok) {
+          const text = await resp.text();
+          if (text && text.length > 60) return text;
+        }
+      } catch (e) {
+        // Try next proxy
+      }
+    }
+    return '';
+  }
+
+  /**
+   * 1. Build region-prioritized Libretro thumbnail candidates
+   */
   function buildRegionOrderedLibretroCandidates(opts) {
     const {
-      noExt = '',
-      exSan = '',
-      base = '',
+      noExt,
+      exSan,
+      base,
       allBases = [],
       extraExact = [],
       directArtUrls = {},
@@ -84,90 +132,82 @@
       swapRomanArabicKeys = (k) => [k]
     } = opts || {};
 
-    const seen = new Set();
-    const candidates = [];
+    if (!repo) return [];
 
-    const addUrl = (url, dbName, source) => {
+    const seen = new Set();
+    const results = [];
+    const regionTags = REGION_PRIORITY_MAP[preferredRegion] || REGION_PRIORITY_MAP.USA;
+
+    const addCandidate = (url, dbName, source) => {
       if (!url || seen.has(url)) return;
       seen.add(url);
-      candidates.push({ url, dbName, source });
+      results.push({ url, dbName, source });
     };
 
-    // 1. Direct verified overrides
-    if (nk && directArtUrls[nk]) {
-      addUrl(directArtUrls[nk], base || noExt, 'Direct');
-    }
+    // Direct curated URLs first
     for (const k of swapRomanArabicKeys(nk)) {
       if (directArtUrls[k]) {
-        addUrl(directArtUrls[k], base || noExt, 'Direct');
+        addCandidate(directArtUrls[k], base || noExt, 'Curated');
       }
     }
 
-    // 2. Exact filename match
-    if (exSan && repo) {
-      addUrl(
+    // Exact filename match in Libretro Boxarts
+    if (exSan && exSan !== base) {
+      addCandidate(
         `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(exSan)}.png`,
         noExt,
         'Libretro Exact'
       );
     }
 
-    // 3. Explicit alias art names
+    // Explicit alias matches
     for (const aliasName of extraExact) {
-      if (!aliasName || !repo) continue;
-      addUrl(
+      addCandidate(
         `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(aliasName)}.png`,
         aliasName,
         'Libretro Alias'
       );
     }
 
-    // 4. Region-prioritized combinations across all title aliases
-    const regionTags = REGION_TAG_PRIORITY[preferredRegion] || REGION_TAG_PRIORITY.USA;
-    for (const titleBase of allBases) {
-      if (!titleBase || !repo) continue;
+    // Ordered regional boxarts across all candidate titles
+    for (const titleCandidate of allBases) {
+      if (!titleCandidate) continue;
       for (const tag of regionTags) {
-        const fullName = `${titleBase} ${tag}`;
-        addUrl(
+        const fullName = `${titleCandidate} ${tag}`;
+        addCandidate(
           `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(fullName)}.png`,
           fullName,
-          `Libretro (${preferredRegion})`
+          `Libretro ${tag.replace(/[()]/g, '')}`
         );
       }
+      // Tagless fallback
+      addCandidate(
+        `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(titleCandidate)}.png`,
+        titleCandidate,
+        'Libretro'
+      );
     }
 
-    return candidates;
+    return results;
   }
 
-  async function fetchRepoBoxartIndex(repo) {
+  /**
+   * 2. Fuzzy index lookup against Libretro's GitHub repository file tree
+   */
+  async function getRepoBoxartIndex(repo) {
     if (!repo) return [];
     if (repoTreeCache.has(repo)) return repoTreeCache.get(repo);
 
     const promise = (async () => {
       try {
         const apiUrl = `https://api.github.com/repos/libretro-thumbnails/${repo}/git/trees/master?recursive=1`;
-        const resp = await fetch(apiUrl, { headers: { Accept: 'application/vnd.github.v3+json' } });
+        const resp = await fetch(apiUrl);
         if (!resp.ok) return [];
         const data = await resp.json();
-        const tree = Array.isArray(data?.tree) ? data.tree : [];
-        const entries = [];
-        for (const node of tree) {
-          if (node.type !== 'blob' || !node.path || !node.path.endsWith('.png')) continue;
-          if (!node.path.startsWith('Named_Boxarts/') && !node.path.startsWith('Named_Titles/') && !node.path.startsWith('Named_Snaps/')) {
-            continue;
-          }
-          const slashIdx = node.path.indexOf('/');
-          const folder = node.path.slice(0, slashIdx);
-          const fileWithExt = node.path.slice(slashIdx + 1);
-          const dbName = fileWithExt.slice(0, -4);
-          entries.push({
-            folder,
-            dbName,
-            norm: normalizeTitleTokens(dbName),
-            url: `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/${folder}/${encodeURIComponent(dbName)}.png`
-          });
-        }
-        return entries;
+        const files = (data.tree || [])
+          .filter((item) => item.type === 'blob' && item.path.startsWith('Named_Boxarts/') && item.path.endsWith('.png'))
+          .map((item) => item.path.slice('Named_Boxarts/'.length, -4));
+        return files;
       } catch (e) {
         return [];
       }
@@ -177,307 +217,118 @@
     return promise;
   }
 
-  async function findFuzzyRepoBoxarts(repo, titleBases, preferredRegion = 'USA', maxResults = 25) {
-    const entries = await fetchRepoBoxartIndex(repo);
-    if (!entries.length) return [];
-
-    const targetNorms = [...new Set((titleBases || []).map(normalizeTitleTokens).filter(Boolean))];
-    if (!targetNorms.length) return [];
+  async function findFuzzyRepoBoxarts(repo, candidateTitles = [], preferredRegion = 'USA') {
+    const index = await getRepoBoxartIndex(repo);
+    if (!index.length || !candidateTitles.length) return [];
 
     const scored = [];
-    for (const entry of entries) {
-      if (!entry.norm) continue;
-      let matchScore = 0;
-
-      for (const target of targetNorms) {
-        if (entry.norm === target) {
-          matchScore = Math.max(matchScore, 1000);
-        } else if (entry.norm.startsWith(target + ' ') || target.startsWith(entry.norm + ' ')) {
-          matchScore = Math.max(matchScore, 750 - Math.abs(entry.norm.length - target.length));
-        } else {
-          const tWords = target.split(' ');
-          const eWords = new Set(entry.norm.split(' '));
-          let hits = 0;
-          for (const w of tWords) {
-            if (eWords.has(w)) hits++;
-          }
-          if (hits === tWords.length && tWords.length >= 2) {
-            matchScore = Math.max(matchScore, 600 - Math.abs(entry.norm.length - target.length));
-          }
-        }
+    for (const fileBase of index) {
+      let bestScore = 0;
+      for (const qTitle of candidateTitles) {
+        const sc = computeSimilarityScore(qTitle, fileBase, preferredRegion);
+        if (sc > bestScore) bestScore = sc;
       }
-
-      if (matchScore > 0) {
-        const folderBonus = entry.folder === 'Named_Boxarts' ? 200 : (entry.folder === 'Named_Titles' ? 80 : 40);
-        const regBonus = scoreRegionTag(entry.dbName, preferredRegion);
-        const label = entry.folder === 'Named_Boxarts'
-          ? 'Libretro Boxart'
-          : (entry.folder === 'Named_Titles' ? 'Libretro Title' : 'Libretro Snap');
-
+      if (bestScore >= 55) {
         scored.push({
-          url: entry.url,
-          dbName: entry.dbName,
-          source: label,
-          score: matchScore + folderBonus + regBonus
+          score: bestScore,
+          dbName: fileBase,
+          source: 'Libretro Index',
+          url: `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(fileBase)}.png`
         });
       }
     }
 
     scored.sort((a, b) => b.score - a.score);
-    return scored.slice(0, maxResults);
+    return scored.slice(0, 8);
   }
 
-  function buildSearchQueryVariants(game) {
-    const rawTitle = String(game.title || '').trim();
-    const cleaned = rawTitle.replace(/\s*\([^)]*\)/g, '').replace(/\s*\[[^\]]*\]/g, '').trim();
-    const noSubtitle = cleaned.split(/\s*[:\-–]\s*/)[0].trim();
-    const variants = [cleaned];
-    if (noSubtitle && noSubtitle.length >= 4 && noSubtitle.toLowerCase() !== cleaned.toLowerCase()) {
-      variants.push(noSubtitle);
-    }
-    return [...new Set(variants.filter(Boolean))];
-  }
+  /**
+   * 3. TheGamesDB Scraper (Keyless Web Fallback + Optional API v1.1)
+   */
+  async function queryTheGamesDbAll(game, settings = {}) {
+    if (!game?.title) return [];
+    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'keyless'}`;
+    if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
 
-  async function queryWikipediaFallback(game) {
-    const cacheKey = `${game.system}:${game.title}`;
-    if (wikiQueryCache.has(cacheKey)) return wikiQueryCache.get(cacheKey);
-
-    const promise = (async () => {
+    const task = (async () => {
+      const platformInfo = TGDB_PLATFORM_SLUGS[game.system];
       const results = [];
       const seen = new Set();
-      const suffix = WIKI_SYSTEM_SUFFIX[game.system] || 'video game';
-      const queries = [`${game.title} ${suffix}`, game.title];
 
-      for (const q of queries) {
+      const pushResult = (artUrl, title, source) => {
+        if (!artUrl || seen.has(artUrl)) return;
+        seen.add(artUrl);
+        results.push({ artUrl, title: title || game.title, source });
+      };
+
+      // Path A: Official API v1.1 if user optionally supplied an API key
+      if (settings.enableTheGamesDb && settings.tgdbApiKey && settings.tgdbApiKey.trim()) {
         try {
           const params = new URLSearchParams({
-            action: 'query',
-            generator: 'search',
-            gsrsearch: q,
-            gsrlimit: '5',
-            prop: 'pageimages',
-            piprop: 'original|thumbnail',
-            pithumbsize: '500',
-            format: 'json',
-            origin: '*'
+            apikey: settings.tgdbApiKey.trim(),
+            name: game.title,
+            include: 'boxart'
           });
-          const resp = await fetch(`https://en.wikipedia.org/w/api.php?${params.toString()}`);
-          if (!resp.ok) continue;
-          const data = await resp.json();
-          const pages = Object.values(data?.query?.pages || {});
-          for (const p of pages) {
-            const imgUrl = p?.original?.source || p?.thumbnail?.source || '';
-            if (!imgUrl || seen.has(imgUrl)) continue;
-            if (/\.svg$/i.test(imgUrl) || /icon|logo|flag|commons-logo/i.test(imgUrl)) continue;
-            seen.add(imgUrl);
-            results.push({
-              artUrl: imgUrl,
-              title: p.title || game.title,
-              source: 'Wikipedia'
-            });
+          if (platformInfo?.id) params.set('filter[platform]', String(platformInfo.id));
+
+          const resp = await fetch(`https://api.thegamesdb.net/v1.1/Games/ByGameName?${params.toString()}`);
+          if (resp.ok) {
+            const json = await resp.json();
+            const gamesList = json?.data?.games || [];
+            const boxartMap = json?.include?.boxart?.data || {};
+            const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
+
+            if (baseUrl) {
+              for (const g of gamesList.slice(0, 5)) {
+                const arts = boxartMap[String(g.id)] || [];
+                for (const a of arts) {
+                  if (a.type === 'boxart' && a.filename) {
+                    const side = a.side === 'back' ? 'Back' : 'Front';
+                    pushResult(`${baseUrl}${a.filename}`, g.game_title || game.title, `TheGamesDB (${side})`);
+                  }
+                }
+              }
+            }
           }
-          if (results.length >= 6) break;
-        } catch (e) {}
+        } catch (e) {
+          // Fall back to keyless web lookup
+        }
       }
+
+      // Path B: Keyless Web Search Lookup on thegamesdb.net (Works with zero API key)
+      if (results.length === 0) {
+        const searchParams = new URLSearchParams({
+          name: game.title,
+          platform_id: platformInfo?.id ? String(platformInfo.id) : ''
+        });
+        const searchUrl = `https://thegamesdb.net/search.php?${searchParams.toString()}`;
+        const html = await fetchWithCorsFallback(searchUrl);
+
+        if (html) {
+          // Extract game cover thumbnails & titles directly from TheGamesDB search results HTML
+          const imgRegex = /https:\/\/cdn\.thegamesdb\.net\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|png|webp))/gi;
+          let match;
+          while ((match = imgRegex.exec(html)) !== null) {
+            const side = match[1].toLowerCase() === 'back' ? 'Back' : 'Front';
+            const filePart = match[2];
+            // Upgrade thumb URL to medium resolution for crisp card rendering
+            const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${match[1].toLowerCase()}/${filePart}`;
+            pushResult(medUrl, game.title, `TheGamesDB (${side})`);
+            if (results.length >= 6) break;
+          }
+        }
+      }
+
       return results;
     })();
 
-    wikiQueryCache.set(cacheKey, promise);
-    return promise;
-  }
-
-  async function queryTheGamesDbAll(game, settings = {}) {
-    if (!game?.title) return [];
-    const apiKey = (settings.tgdbApiKey || '').trim();
-    const cacheKey = `${game.system}:${game.title}:${apiKey ? 'auth' : 'keyless'}`;
-    if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
-
-    const promise = (async () => {
-      const out = [];
-      const seen = new Set();
-      const addResult = (item) => {
-        if (!item?.artUrl || seen.has(item.artUrl)) return;
-        seen.add(item.artUrl);
-        out.push(item);
-      };
-
-      // 1. Optional official API v1.1 if user supplied a key
-      if (apiKey) {
-        const platformId = TGDB_PLATFORM_IDS[game.system];
-        if (platformId) {
-          try {
-            const params = new URLSearchParams({
-              apikey: apiKey,
-              name: game.title,
-              'filter[platform]': String(platformId),
-              include: 'boxart'
-            });
-            const resp = await fetch(`https://api.thegamesdb.net/v1.1/Games/ByGameName?${params.toString()}`);
-            if (resp.ok) {
-              const json = await resp.json();
-              const gamesList = json?.data?.games || [];
-              const boxartMap = json?.include?.boxart?.data || {};
-              const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
-              if (baseUrl) {
-                for (const g of gamesList.slice(0, 8)) {
-                  const arts = boxartMap[String(g.id)] || [];
-                  for (const a of arts) {
-                    if (a.type === 'boxart' && a.filename) {
-                      const side = a.side === 'back' ? 'Back' : 'Front';
-                      addResult({
-                        source: `TheGamesDB (${side})`,
-                        title: g.game_title || game.title,
-                        artUrl: `${baseUrl}${a.filename}`
-                      });
-                    }
-                  }
-                }
-              }
-            }
-          } catch (e) {}
-        }
-      }
-
-      // 2. Keyless same-origin Cloudflare Pages Function (/api/scrape) across title variants
-      if (typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
-        const variants = buildSearchQueryVariants(game);
-        for (const variantName of variants) {
-          try {
-            const params = new URLSearchParams({
-              action: 'tgdb',
-              name: variantName,
-              system: game.system || ''
-            });
-            const resp = await fetch(`/api/scrape?${params.toString()}`);
-            if (resp.ok) {
-              const json = await resp.json();
-              for (const item of (json?.results || [])) {
-                addResult(item);
-              }
-            }
-          } catch (e) {}
-        }
-      }
-
-      // 3. Wikipedia fallback if fewer than 2 results found
-      if (out.length < 2) {
-        const wikiItems = await queryWikipediaFallback(game);
-        for (const w of wikiItems) addResult(w);
-      }
-
-      return out;
-    })();
-
-    tgdbQueryCache.set(cacheKey, promise);
-    return promise;
-  }
-
-  async function queryScreenScraperAll(game, settings = {}) {
-    if (!game?.title) return [];
-    const devId = (settings.ssDevId || '').trim();
-    const devPass = (settings.ssDevPassword || '').trim();
-    const prefRegion = settings.preferredRegion || 'USA';
-    const cacheKey = `${game.system}:${game.title}:${prefRegion}:${devId ? 'auth' : 'keyless'}`;
-    if (ssQueryCache.has(cacheKey)) return ssQueryCache.get(cacheKey);
-
-    const promise = (async () => {
-      const out = [];
-      const seen = new Set();
-      const addResult = (item) => {
-        if (!item?.artUrl || seen.has(item.artUrl)) return;
-        seen.add(item.artUrl);
-        out.push(item);
-      };
-
-      // 1. Optional official ScreenScraper API v2 if developer credentials are provided
-      if (devId && devPass) {
-        const sysId = SS_SYSTEM_IDS[game.system];
-        if (sysId) {
-          try {
-            const params = new URLSearchParams({
-              devid: devId,
-              devpassword: devPass,
-              softname: 'RetroVault',
-              output: 'json',
-              systemeid: String(sysId),
-              recherche: game.title
-            });
-            if (settings.ssUser) params.set('ssid', settings.ssUser.trim());
-            if (settings.ssPassword) params.set('sspassword', settings.ssPassword.trim());
-
-            const resp = await fetch(`https://api.screenscraper.fr/api2/jeuRecherche.php?${params.toString()}`);
-            if (resp.ok) {
-              const json = await resp.json();
-              const jeux = json?.response?.jeux || [];
-              const regOrder = prefRegion === 'Europe' ? ['eu', 'wor', 'us', 'jp']
-                : (prefRegion === 'Japan' ? ['jp', 'wor', 'us', 'eu'] : ['us', 'wor', 'eu', 'jp']);
-
-              for (const jeu of jeux.slice(0, 5)) {
-                const medias = Array.isArray(jeu?.medias) ? jeu.medias : [];
-                const nomObj = Array.isArray(jeu?.noms) ? jeu.noms.find((n) => regOrder.includes(n.region)) || jeu.noms[0] : null;
-                const titleStr = nomObj?.text || game.title;
-                const dateObj = Array.isArray(jeu?.dates) ? jeu.dates.find((d) => regOrder.includes(d.region)) || jeu.dates[0] : null;
-                const yearMatch = String(dateObj?.text || '').match(/(19[789]\d|20[012]\d)/);
-                const releaseYear = yearMatch ? Number(yearMatch[1]) : null;
-
-                for (const mType of ['box-2D', 'box-3D', 'sstitle', 'ss']) {
-                  for (const reg of regOrder) {
-                    const hit = medias.find((m) => m.type === mType && m.region === reg && m.url);
-                    if (hit) {
-                      addResult({
-                        artUrl: hit.url,
-                        title: titleStr,
-                        releaseYear,
-                        source: `ScreenScraper (${mType} · ${reg.toUpperCase()})`
-                      });
-                    }
-                  }
-                }
-              }
-            }
-          } catch (e) {}
-        }
-      }
-
-      // 2. Keyless same-origin Cloudflare Pages Function (/api/scrape) across title variants
-      if (typeof window !== 'undefined' && window.location?.protocol?.startsWith('http')) {
-        const variants = buildSearchQueryVariants(game);
-        for (const variantName of variants) {
-          try {
-            const params = new URLSearchParams({
-              action: 'screenscraper',
-              name: variantName,
-              system: game.system || '',
-              region: prefRegion
-            });
-            const resp = await fetch(`/api/scrape?${params.toString()}`);
-            if (resp.ok) {
-              const json = await resp.json();
-              for (const item of (json?.results || [])) {
-                addResult(item);
-              }
-            }
-          } catch (e) {}
-        }
-      }
-
-      return out;
-    })();
-
-    ssQueryCache.set(cacheKey, promise);
-    return promise;
-  }
-
-  async function queryScreenScraper(game, settings = {}) {
-    const all = await queryScreenScraperAll(game, settings);
-    return all[0] || null;
+    tgdbQueryCache.set(cacheKey, task);
+    return task;
   }
 
   window.RetroVaultScrapers = {
     buildRegionOrderedLibretroCandidates,
     findFuzzyRepoBoxarts,
-    queryTheGamesDbAll,
-    queryScreenScraper,
-    queryScreenScraperAll
+    queryTheGamesDbAll
   };
 })();
