@@ -1,12 +1,10 @@
 /**
  * RetroVault Keyless & Hybrid Artwork/Metadata Scrapers (scrapers.js)
  *
- * Works 100% client-side on static hosting (Cloudflare Pages, GitHub Pages, local)
- * with zero backend functions, zero CORS proxies, and zero required API keys:
- *  1. Libretro Thumbnails (Regional Boxarts, Titles, Snaps & GitHub Tree Fuzzy Index)
- *  2. Wikipedia & Wikimedia Commons API (Native CORS origin=*, high-res game box art)
- *  3. Internet Archive API (Native CORS, retro game cover & manual scans)
- *  4. TheGamesDB & ScreenScraper.fr (Optional official API v1.1 / v2 when keys are provided)
+ * Connects directly to your Cloudflare Pages Function (/api/scrape) for
+ * keyless TheGamesDB & ScreenScraper queries + hotlink-safe image proxying,
+ * while also supporting Libretro Thumbnails, Wikipedia/Wikimedia Commons,
+ * and optional user-provided API keys.
  */
 (() => {
   'use strict';
@@ -16,15 +14,6 @@
     Europe: ['(Europe)', '(USA, Europe)', '(World)', '(USA)', '(Japan)', '(Japan, Korea)'],
     Japan: ['(Japan)', '(Japan, Korea)', '(Japan, USA)', '(World)', '(USA)', '(Europe)'],
     World: ['(World)', '(USA, Europe)', '(USA)', '(Europe)', '(Japan)']
-  };
-
-  const SYSTEM_WIKI_KEYWORDS = {
-    NES: ['nes', 'nintendo entertainment system', 'famicom', 'video game'],
-    SNES: ['super nintendo', 'snes', 'super famicom', 'video game'],
-    GB: ['game boy', 'video game'],
-    GBC: ['game boy color', 'game boy', 'video game'],
-    GBA: ['game boy advance', 'video game'],
-    Genesis: ['sega genesis', 'mega drive', 'video game']
   };
 
   const TGDB_PLATFORM_IDS = {
@@ -45,12 +34,19 @@
     Genesis: 1
   };
 
-  // In-memory caches to keep scraping fast and avoid duplicate network calls
+  const WIKI_SYSTEM_HINTS = {
+    NES: 'NES video game',
+    SNES: 'Super Nintendo video game',
+    GB: 'Game Boy video game',
+    GBC: 'Game Boy Color video game',
+    GBA: 'Game Boy Advance video game',
+    Genesis: 'Sega Genesis video game'
+  };
+
   const repoTreeCache = new Map();
-  const wikiArtCache = new Map();
-  const archiveArtCache = new Map();
   const tgdbQueryCache = new Map();
   const ssQueryCache = new Map();
+  const wikiQueryCache = new Map();
 
   function normalizeText(str) {
     return String(str || '')
@@ -99,6 +95,10 @@
     }
 
     return score;
+  }
+
+  function canUseSameOriginPagesApi() {
+    return typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol);
   }
 
   /**
@@ -223,121 +223,54 @@
   }
 
   /**
-   * 3. Keyless Wikipedia & Wikimedia Commons Box-Art Scraper (Native CORS origin=*)
+   * 3. Wikipedia / Wikimedia Commons CORS-Native Cover Fallback
    */
-  async function queryWikipediaBoxart(game) {
+  async function queryWikipediaCoverAll(game) {
     if (!game?.title) return [];
     const cacheKey = `${game.system}:${normalizeText(game.title)}`;
-    if (wikiArtCache.has(cacheKey)) return wikiArtCache.get(cacheKey);
+    if (wikiQueryCache.has(cacheKey)) return wikiQueryCache.get(cacheKey);
 
     const task = (async () => {
-      const results = [];
-      const seen = new Set();
-      const sysHints = SYSTEM_WIKI_KEYWORDS[game.system] || ['video game'];
-      const queries = [`${game.title} (${game.system} video game)`, `${game.title} video game`, game.title];
-
-      for (const q of queries) {
-        if (results.length >= 4) break;
-        try {
-          const params = new URLSearchParams({
-            action: 'query',
-            generator: 'search',
-            gsrsearch: q,
-            gsrlimit: '4',
-            prop: 'pageimages|pageterms',
-            piprop: 'thumbnail|original',
-            pithumbsize: '500',
-            format: 'json',
-            origin: '*'
-          });
-          const resp = await fetch(`https://en.wikipedia.org/w/api.php?${params.toString()}`);
-          if (!resp.ok) continue;
-          const json = await resp.json();
-          const pages = Object.values(json?.query?.pages || {});
-          pages.sort((a, b) => (a.index || 99) - (b.index || 99));
-
-          for (const page of pages) {
-            const imgUrl = page?.thumbnail?.source || page?.original?.source;
-            if (!imgUrl || seen.has(imgUrl)) continue;
-            // Filter out generic Wikipedia icons/SVG logos
-            if (/\.svg(\.png)?$/i.test(imgUrl) || /Wiki-logo|Commons-logo|Ambox|Question_book|Crystal_Clear/i.test(imgUrl)) {
-              continue;
-            }
-            const desc = normalizeText(`${page.title || ''} ${(page.terms?.description || []).join(' ')}`);
-            const isGameRelated = sysHints.some((kw) => desc.includes(kw)) || normalizeText(page.title).includes(normalizeText(game.title));
-            if (!isGameRelated) continue;
-
-            seen.add(imgUrl);
-            results.push({
-              artUrl: imgUrl,
-              title: String(page.title || game.title).replace(/\s*\([^)]*video game[^)]*\)/i, '').trim(),
-              source: 'Wikipedia Cover'
+      try {
+        const hint = WIKI_SYSTEM_HINTS[game.system] || 'video game';
+        const q = `${game.title} ${hint}`;
+        const url = `https://en.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=3&prop=pageimages&piprop=thumbnail&pithumbsize=500`;
+        const resp = await fetch(url);
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        const pages = Object.values(data?.query?.pages || {});
+        const out = [];
+        for (const p of pages) {
+          if (p?.thumbnail?.source && !/logo|icon|symbol|flag/i.test(p.thumbnail.source)) {
+            out.push({
+              artUrl: p.thumbnail.source,
+              title: p.title || game.title,
+              source: 'Wikipedia'
             });
           }
-        } catch (e) {
-          // Continue to next query variant
         }
-      }
-      return results;
-    })();
-
-    wikiArtCache.set(cacheKey, task);
-    return task;
-  }
-
-  /**
-   * 4. Keyless Internet Archive Cover Scraper (Native CORS)
-   */
-  async function queryInternetArchiveBoxart(game) {
-    if (!game?.title) return [];
-    const cacheKey = `${game.system}:${normalizeText(game.title)}`;
-    if (archiveArtCache.has(cacheKey)) return archiveArtCache.get(cacheKey);
-
-    const task = (async () => {
-      const results = [];
-      try {
-        const cleanQ = game.title.replace(/["'()]/g, ' ').trim();
-        const searchQ = `title:("${cleanQ}") AND (${game.system} OR boxart OR cover) AND mediatype:(image OR software OR texts)`;
-        const params = new URLSearchParams({
-          q: searchQ,
-          'fl[]': 'identifier,title',
-          rows: '5',
-          output: 'json'
-        });
-        const resp = await fetch(`https://archive.org/advancedsearch.php?${params.toString()}`);
-        if (!resp.ok) return [];
-        const json = await resp.json();
-        const docs = json?.response?.docs || [];
-        for (const doc of docs) {
-          if (!doc.identifier) continue;
-          results.push({
-            artUrl: `https://archive.org/services/img/${encodeURIComponent(doc.identifier)}`,
-            title: doc.title || game.title,
-            source: 'Internet Archive'
-          });
-        }
+        return out;
       } catch (e) {
-        // Ignore network errors
+        return [];
       }
-      return results;
     })();
 
-    archiveArtCache.set(cacheKey, task);
+    wikiQueryCache.set(cacheKey, task);
     return task;
   }
 
   /**
-   * 5. TheGamesDB Scraper (Optional Official API v1.1 + Keyless Wikipedia/Archive Fallback)
+   * 4. TheGamesDB Scraper (Official API v1.1 if key provided, otherwise /api/scrape)
    */
   async function queryTheGamesDbAll(game, settings = {}) {
     if (!game?.title) return [];
-    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'keyless'}`;
+    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'pages-api'}`;
     if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
 
     const task = (async () => {
-      const platformId = TGDB_PLATFORM_IDS[game.system];
       const results = [];
       const seen = new Set();
+      const platformId = TGDB_PLATFORM_IDS[game.system];
 
       const pushResult = (artUrl, title, source) => {
         if (!artUrl || seen.has(artUrl)) return;
@@ -345,7 +278,7 @@
         results.push({ artUrl, title: title || game.title, source });
       };
 
-      // Official API v1.1 if user entered a free Public API key in Settings
+      // Path A: Official API v1.1 if user optionally supplied an API key
       if (settings.tgdbApiKey && settings.tgdbApiKey.trim()) {
         try {
           const params = new URLSearchParams({
@@ -374,20 +307,26 @@
               }
             }
           }
-        } catch (e) {
-          // Fall through to keyless sources
-        }
+        } catch (e) {}
       }
 
-      // Keyless CORS-native Wikipedia & Internet Archive fallback when no API key is set
-      if (results.length === 0) {
-        const [wikiRes, archiveRes] = await Promise.all([
-          queryWikipediaBoxart(game),
-          queryInternetArchiveBoxart(game)
-        ]);
-        for (const item of [...wikiRes, ...archiveRes]) {
-          pushResult(item.artUrl, item.title, item.source);
-        }
+      // Path B: Keyless Cloudflare Pages Function (/api/scrape?action=tgdb)
+      if (results.length === 0 && canUseSameOriginPagesApi()) {
+        try {
+          const params = new URLSearchParams({
+            action: 'tgdb',
+            name: game.title,
+            system: game.system || ''
+          });
+          const resp = await fetch(`/api/scrape?${params.toString()}`);
+          const contentType = resp.headers.get('content-type') || '';
+          if (resp.ok && contentType.includes('application/json')) {
+            const data = await resp.json();
+            for (const item of (data.results || [])) {
+              pushResult(item.artUrl, item.title || game.title, item.source || 'TheGamesDB');
+            }
+          }
+        } catch (e) {}
       }
 
       return results;
@@ -398,11 +337,11 @@
   }
 
   /**
-   * 6. ScreenScraper.fr Scraper (Official API v2 when credentials are provided + Keyless Fallback)
+   * 5. ScreenScraper.fr Scraper (Official API v2 if credentials provided, otherwise /api/scrape + Wiki fallback)
    */
   async function queryScreenScraperAll(game, settings = {}) {
     if (!game?.title) return [];
-    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.ssDevId || 'keyless'}`;
+    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.ssDevId || 'pages-api'}`;
     if (ssQueryCache.has(cacheKey)) return ssQueryCache.get(cacheKey);
 
     const task = (async () => {
@@ -421,7 +360,7 @@
         });
       };
 
-      // Official API v2 if developer credentials are provided in Settings
+      // Path A: Official API v2 if user optionally supplied developer credentials
       if (settings.ssDevId?.trim() && settings.ssDevPassword?.trim()) {
         try {
           const params = new URLSearchParams({
@@ -466,16 +405,34 @@
               }
             }
           }
-        } catch (e) {
-          // Fall through to keyless fallback
-        }
+        } catch (e) {}
       }
 
-      // Keyless fallback if no ScreenScraper dev credentials were entered
+      // Path B: Keyless Cloudflare Pages Function (/api/scrape?action=screenscraper)
+      if (results.length === 0 && canUseSameOriginPagesApi()) {
+        try {
+          const params = new URLSearchParams({
+            action: 'screenscraper',
+            name: game.title,
+            system: game.system || '',
+            region: settings.preferredRegion || 'USA'
+          });
+          const resp = await fetch(`/api/scrape?${params.toString()}`);
+          const contentType = resp.headers.get('content-type') || '';
+          if (resp.ok && contentType.includes('application/json')) {
+            const data = await resp.json();
+            for (const item of (data.results || [])) {
+              pushResult(item.artUrl, item.title || game.title, item.source || 'ScreenScraper', item.releaseYear || null);
+            }
+          }
+        } catch (e) {}
+      }
+
+      // Path C: Wikipedia CORS-native fallback if /api/scrape is unavailable or returns empty
       if (results.length === 0) {
-        const wikiRes = await queryWikipediaBoxart(game);
-        for (const item of wikiRes) {
-          pushResult(item.artUrl, item.title, item.source);
+        const wikiItems = await queryWikipediaCoverAll(game);
+        for (const w of wikiItems) {
+          pushResult(w.artUrl, w.title, w.source);
         }
       }
 
@@ -494,10 +451,9 @@
   window.RetroVaultScrapers = {
     buildRegionOrderedLibretroCandidates,
     findFuzzyRepoBoxarts,
-    queryWikipediaBoxart,
-    queryInternetArchiveBoxart,
     queryTheGamesDbAll,
     queryScreenScraperAll,
-    queryScreenScraper
+    queryScreenScraper,
+    queryWikipediaCoverAll
   };
 })();
