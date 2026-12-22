@@ -3,7 +3,7 @@
  * Place this file at `functions/api/scrape.js` in the root of your GitHub repository.
  *
  * Handles server-side keyless scraping for TheGamesDB & ScreenScraper.fr
- * and proxies hotlink-protected cover art images with proper Referer headers.
+ * with strict title verification so showcase/random widgets never leak into results.
  */
 
 const TGDB_PLATFORM_IDS = {
@@ -37,13 +37,54 @@ const BROWSER_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9'
 };
 
+const STOP_WORDS = new Set(['the', 'and', 'of', 'in', 'to', 'a', 'an', 'for', 'on', 'at', 'by', 'with', 'version']);
+
+function normalizeTitle(str) {
+  return String(str || '')
+    .replace(/&amp;/g, 'and')
+    .replace(/&#0*39;|&apos;/g, '')
+    .replace(/&quot;/g, '')
+    .replace(/<[^>]+>/g, ' ')
+    .toLowerCase()
+    .replace(/\bmegaman\b/g, 'mega man')
+    .replace(/[_-]+/g, ' ')
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getSignificantTokens(str) {
+  return normalizeTitle(str)
+    .split(' ')
+    .filter((t) => t && !STOP_WORDS.has(t));
+}
+
+function isTitleMatch(queryName, candidateName) {
+  const qNorm = normalizeTitle(queryName);
+  const cNorm = normalizeTitle(candidateName);
+  if (!qNorm || !cNorm) return false;
+  if (qNorm === cNorm) return true;
+  if (cNorm.includes(qNorm) || qNorm.includes(cNorm)) return true;
+
+  const qTokens = getSignificantTokens(qNorm);
+  const cTokens = new Set(getSignificantTokens(cNorm));
+  if (!qTokens.length || !cTokens.size) return false;
+
+  let hits = 0;
+  for (const tok of qTokens) {
+    if (cTokens.has(tok)) hits++;
+  }
+  const ratio = hits / qTokens.length;
+  return hits >= 1 && ratio >= 0.6;
+}
+
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=3600'
+      'Cache-Control': 'public, max-age=300'
     }
   });
 }
@@ -62,20 +103,29 @@ async function handleTheGamesDb(name, system) {
   const results = [];
   const seen = new Set();
 
-  // Match all front/back boxarts across matching game cards on the search page
-  const imgRegex = /(?:https:\/\/cdn\.thegamesdb\.net)?\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|jpeg|png|webp))/gi;
-  let match;
-  while ((match = imgRegex.exec(html)) !== null) {
-    const sideRaw = match[1].toLowerCase();
+  // Pair each game link/card title with its boxart image so sidebar/featured games are excluded
+  const cardRegex = /<a[^>]+href=["'][^"']*game\.php\?id=\d+[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let cardMatch;
+  while ((cardMatch = cardRegex.exec(html)) !== null) {
+    const block = cardMatch[1];
+    const imgMatch = block.match(/(?:https:\/\/cdn\.thegamesdb\.net)?\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|jpeg|png|webp))/i);
+    if (!imgMatch) continue;
+
+    const altMatch = block.match(/alt=["']([^"']+)["']/i);
+    const textTitle = block.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const cardTitle = (altMatch?.[1] || textTitle || '').trim();
+
+    if (cardTitle && !isTitleMatch(name, cardTitle)) continue;
+
+    const sideRaw = imgMatch[1].toLowerCase();
     const sideLabel = sideRaw === 'back' ? 'Back' : 'Front';
-    const filePart = match[2];
-    const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${sideRaw}/${filePart}`;
+    const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${sideRaw}/${imgMatch[2]}`;
 
     if (!seen.has(medUrl)) {
       seen.add(medUrl);
       results.push({
         artUrl: medUrl,
-        title: name,
+        title: cardTitle || name,
         source: `TheGamesDB (${sideLabel})`
       });
     }
@@ -85,21 +135,31 @@ async function handleTheGamesDb(name, system) {
   return results;
 }
 
-async function extractScreenScraperIdsFromHtml(html) {
-  const ids = [];
-  const patterns = [
-    /(?:gameid|jeu|id)=(\d{2,8})/gi,
-    /gameinfos(?:\/|%2F)(\d{2,8})/gi,
-    /medias\/(\d{2,8})\//gi
-  ];
-  for (const re of patterns) {
-    let m;
-    while ((m = re.exec(html)) !== null) {
-      if (!ids.includes(m[1])) ids.push(m[1]);
-      if (ids.length >= 6) return ids;
+function extractVerifiedScreenScraperIds(html, queryName) {
+  const matchedIds = [];
+
+  // Match anchor tags pointing to a ScreenScraper game page and verify the link text matches queryName
+  const anchorRegex = /<a\b[^>]*href=["'][^"']*(?:gameinfos\.php\?[^"']*(?:gameid|jeu|id)=|gameinfos(?:\/|%2F))(\d{2,8})[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = anchorRegex.exec(html)) !== null) {
+    const gid = m[1];
+    const innerHtml = m[2] || '';
+    const titleAttrMatch = innerHtml.match(/title=["']([^"']+)["']/i) || innerHtml.match(/alt=["']([^"']+)["']/i);
+    const visibleText = innerHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const candidateTitle = visibleText || titleAttrMatch?.[1] || '';
+
+    // Reject random showcase/featured links whose title does not match the queried game
+    if (!candidateTitle || !isTitleMatch(queryName, candidateTitle)) {
+      continue;
     }
+
+    if (!matchedIds.includes(gid)) {
+      matchedIds.push(gid);
+    }
+    if (matchedIds.length >= 5) break;
   }
-  return ids;
+
+  return matchedIds;
 }
 
 async function handleScreenScraper(name, system, preferredRegion, originUrl) {
@@ -125,7 +185,7 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
       });
       if (!resp.ok) continue;
       const html = await resp.text();
-      gameIds = await extractScreenScraperIdsFromHtml(html);
+      gameIds = extractVerifiedScreenScraperIds(html, name);
       if (gameIds.length > 0) break;
     } catch (e) {}
   }
@@ -138,7 +198,6 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
   const seen = new Set();
 
   for (const gid of gameIds) {
-    // 1. Discover exact media URLs directly from the game's detail page (2D box, 3D box, title screen, screenshot, wheel)
     let discoveredUrls = [];
     try {
       const detailUrl = `https://www.screenscraper.fr/gameinfos.php?gameid=${gid}`;
@@ -150,10 +209,19 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
       });
       if (detailResp.ok) {
         const detailHtml = await detailResp.text();
+        // Verify the detail page heading itself matches our queried title
+        const h1Match = detailHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || detailHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        const pageTitle = h1Match ? h1Match[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+        if (pageTitle && !isTitleMatch(name, pageTitle)) {
+          continue;
+        }
+
         const mediaRegex = /(?:https?:\/\/(?:www\.|neoclone\.)?screenscraper\.fr)?\/?(?:image\.php\?[^"'\s<>]+|medias\/\d+\/[^"'\s<>]+\.(?:png|jpg|jpeg|webp))/gi;
         let mm;
         while ((mm = mediaRegex.exec(detailHtml)) !== null) {
           let raw = mm[0].replace(/&amp;/g, '&');
+          // Only accept media URLs tied specifically to this verified game ID
+          if (!raw.includes(gid)) continue;
           if (!raw.startsWith('http')) {
             raw = `https://www.screenscraper.fr/${raw.replace(/^\/+/, '')}`;
           }
@@ -184,7 +252,6 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
       if (results.length >= 16) break;
     }
 
-    // 2. Also probe standard regional 2D Box, 3D Box & Title Screen endpoints
     const mediaTypes = [
       { code: 'box-2D', label: '2D' },
       { code: 'box-3D', label: '3D' },
