@@ -31,6 +31,12 @@ const REGION_CODE_MAP = {
   World: 'wor'
 };
 
+const BROWSER_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9'
+};
+
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -48,12 +54,7 @@ async function handleTheGamesDb(name, system) {
   if (platformId) searchParams.append('platform_id[]', String(platformId));
 
   const targetUrl = `https://thegamesdb.net/search.php?${searchParams.toString()}`;
-  const resp = await fetch(targetUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-    }
-  });
+  const resp = await fetch(targetUrl, { headers: BROWSER_HEADERS });
 
   if (!resp.ok) return [];
   const html = await resp.text();
@@ -84,32 +85,53 @@ async function handleTheGamesDb(name, system) {
   return results;
 }
 
+async function extractScreenScraperIdsFromHtml(html) {
+  const ids = [];
+  // ScreenScraper uses gameinfos.php?gameid=12345, jeu=12345, or gameinfos/12345/
+  const patterns = [
+    /(?:gameid|jeu|id)=(\d{2,8})/gi,
+    /gameinfos(?:\/|%2F)(\d{2,8})/gi,
+    /medias\/(\d{2,8})\//gi
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      if (!ids.includes(m[1])) ids.push(m[1]);
+      if (ids.length >= 4) return ids;
+    }
+  }
+  return ids;
+}
+
 async function handleScreenScraper(name, system, preferredRegion, originUrl) {
   const sysId = SS_SYSTEM_IDS[system] || '';
-  const searchParams = new URLSearchParams({
-    action: 'listejeux',
-    recherche: name
-  });
-  if (sysId) searchParams.set('plateforme', String(sysId));
 
-  const searchUrl = `https://www.screenscraper.fr/gameinfos.php?${searchParams.toString()}`;
-  const resp = await fetch(searchUrl, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Referer': 'https://www.screenscraper.fr/'
+  // Try ScreenScraper's public search endpoints in order
+  const candidateUrls = [];
+  const p1 = new URLSearchParams({ action: 'listejeux', recherche: name });
+  if (sysId) p1.set('plateforme', String(sysId));
+  candidateUrls.push(`https://www.screenscraper.fr/gameinfos.php?${p1.toString()}`);
+
+  const p2 = new URLSearchParams({ texte: name });
+  if (sysId) p2.set('plateforme', String(sysId));
+  candidateUrls.push(`https://www.screenscraper.fr/recherche.php?${p2.toString()}`);
+
+  let gameIds = [];
+  for (const searchUrl of candidateUrls) {
+    try {
+      const resp = await fetch(searchUrl, {
+        headers: {
+          ...BROWSER_HEADERS,
+          'Referer': 'https://www.screenscraper.fr/'
+        }
+      });
+      if (!resp.ok) continue;
+      const html = await resp.text();
+      gameIds = await extractScreenScraperIdsFromHtml(html);
+      if (gameIds.length > 0) break;
+    } catch (e) {
+      // Try next endpoint
     }
-  });
-
-  if (!resp.ok) return [];
-  const html = await resp.text();
-
-  const gameIds = [];
-  const idRegex = /(?:jeu|gameid)=(\d+)/gi;
-  let m;
-  while ((m = idRegex.exec(html)) !== null) {
-    if (!gameIds.includes(m[1])) gameIds.push(m[1]);
-    if (gameIds.length >= 3) break;
   }
 
   if (!gameIds.length) return [];
@@ -120,6 +142,47 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
   const seen = new Set();
 
   for (const gid of gameIds) {
+    // Also fetch the game's detail page to discover exact media URLs directly
+    let discoveredUrls = [];
+    try {
+      const detailUrl = `https://www.screenscraper.fr/gameinfos.php?gameid=${gid}`;
+      const detailResp = await fetch(detailUrl, {
+        headers: {
+          ...BROWSER_HEADERS,
+          'Referer': 'https://www.screenscraper.fr/'
+        }
+      });
+      if (detailResp.ok) {
+        const detailHtml = await detailResp.text();
+        const mediaRegex = /(?:https?:\/\/(?:www\.|neoclone\.)?screenscraper\.fr)?\/?(?:image\.php\?[^"'\s<>]+|medias\/\d+\/[^"'\s<>]+\.(?:png|jpg|jpeg|webp))/gi;
+        let mm;
+        while ((mm = mediaRegex.exec(detailHtml)) !== null) {
+          let raw = mm[0].replace(/&amp;/g, '&');
+          if (!raw.startsWith('http')) {
+            raw = `https://www.screenscraper.fr/${raw.replace(/^\/+/, '')}`;
+          }
+          if (/box-2D|box-3D|sstitle|ss/i.test(raw) && !discoveredUrls.includes(raw)) {
+            discoveredUrls.push(raw);
+          }
+        }
+      }
+    } catch (e) {}
+
+    // Prioritize discovered box-2D / box-3D URLs from the game detail page first
+    for (const rawUrl of discoveredUrls.slice(0, 4)) {
+      const proxiedUrl = `${originUrl}/api/scrape?action=proxy_image&url=${encodeURIComponent(rawUrl)}`;
+      if (!seen.has(proxiedUrl)) {
+        seen.add(proxiedUrl);
+        const typeTag = /box-3D/i.test(rawUrl) ? '3D Box' : (/box-2D/i.test(rawUrl) ? 'Box' : 'Media');
+        results.push({
+          artUrl: proxiedUrl,
+          title: name,
+          source: `ScreenScraper (${typeTag})`
+        });
+      }
+    }
+
+    // Also include standard regional box-2D endpoints as backup
     for (const reg of regionOrder) {
       const upstreamImgUrl = `https://www.screenscraper.fr/image.php?plateforme=${sysId}&gameid=${gid}&media=box-2D&region=${reg}&maxwidth=400`;
       const proxiedUrl = `${originUrl}/api/scrape?action=proxy_image&url=${encodeURIComponent(upstreamImgUrl)}`;
@@ -152,15 +215,19 @@ async function handleProxyImage(imageUrl) {
     return new Response('Invalid url parameter', { status: 400 });
   }
 
-  // Restrict proxy strictly to trusted retro artwork domains
-  const allowedHosts = ['www.screenscraper.fr', 'screenscraper.fr', 'cdn.thegamesdb.net'];
-  if (!allowedHosts.includes(parsed.hostname.toLowerCase())) {
+  const host = parsed.hostname.toLowerCase();
+  const isAllowed =
+    host === 'screenscraper.fr' ||
+    host.endsWith('.screenscraper.fr') ||
+    host === 'cdn.thegamesdb.net';
+
+  if (!isAllowed) {
     return new Response('Host not allowed', { status: 403 });
   }
 
   const upstreamResp = await fetch(parsed.toString(), {
     headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+      ...BROWSER_HEADERS,
       'Referer': 'https://www.screenscraper.fr/',
       'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
     }
