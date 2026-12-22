@@ -62,7 +62,7 @@ async function handleTheGamesDb(name, system) {
   const results = [];
   const seen = new Set();
 
-  // Match both absolute CDN URLs and relative /images/... paths in search results
+  // Match all front/back boxarts across matching game cards on the search page
   const imgRegex = /(?:https:\/\/cdn\.thegamesdb\.net)?\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|jpeg|png|webp))/gi;
   let match;
   while ((match = imgRegex.exec(html)) !== null) {
@@ -79,7 +79,7 @@ async function handleTheGamesDb(name, system) {
         source: `TheGamesDB (${sideLabel})`
       });
     }
-    if (results.length >= 6) break;
+    if (results.length >= 16) break;
   }
 
   return results;
@@ -87,7 +87,6 @@ async function handleTheGamesDb(name, system) {
 
 async function extractScreenScraperIdsFromHtml(html) {
   const ids = [];
-  // ScreenScraper uses gameinfos.php?gameid=12345, jeu=12345, or gameinfos/12345/
   const patterns = [
     /(?:gameid|jeu|id)=(\d{2,8})/gi,
     /gameinfos(?:\/|%2F)(\d{2,8})/gi,
@@ -97,7 +96,7 @@ async function extractScreenScraperIdsFromHtml(html) {
     let m;
     while ((m = re.exec(html)) !== null) {
       if (!ids.includes(m[1])) ids.push(m[1]);
-      if (ids.length >= 4) return ids;
+      if (ids.length >= 6) return ids;
     }
   }
   return ids;
@@ -106,7 +105,6 @@ async function extractScreenScraperIdsFromHtml(html) {
 async function handleScreenScraper(name, system, preferredRegion, originUrl) {
   const sysId = SS_SYSTEM_IDS[system] || '';
 
-  // Try ScreenScraper's public search endpoints in order
   const candidateUrls = [];
   const p1 = new URLSearchParams({ action: 'listejeux', recherche: name });
   if (sysId) p1.set('plateforme', String(sysId));
@@ -129,9 +127,7 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
       const html = await resp.text();
       gameIds = await extractScreenScraperIdsFromHtml(html);
       if (gameIds.length > 0) break;
-    } catch (e) {
-      // Try next endpoint
-    }
+    } catch (e) {}
   }
 
   if (!gameIds.length) return [];
@@ -142,7 +138,7 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
   const seen = new Set();
 
   for (const gid of gameIds) {
-    // Also fetch the game's detail page to discover exact media URLs directly
+    // 1. Discover exact media URLs directly from the game's detail page (2D box, 3D box, title screen, screenshot, wheel)
     let discoveredUrls = [];
     try {
       const detailUrl = `https://www.screenscraper.fr/gameinfos.php?gameid=${gid}`;
@@ -161,43 +157,56 @@ async function handleScreenScraper(name, system, preferredRegion, originUrl) {
           if (!raw.startsWith('http')) {
             raw = `https://www.screenscraper.fr/${raw.replace(/^\/+/, '')}`;
           }
-          if (/box-2D|box-3D|sstitle|ss/i.test(raw) && !discoveredUrls.includes(raw)) {
+          if (/box-2D|box-3D|sstitle|ss|wheel/i.test(raw) && !discoveredUrls.includes(raw)) {
             discoveredUrls.push(raw);
           }
         }
       }
     } catch (e) {}
 
-    // Prioritize discovered box-2D / box-3D URLs from the game detail page first
-    for (const rawUrl of discoveredUrls.slice(0, 4)) {
+    for (const rawUrl of discoveredUrls.slice(0, 8)) {
       const proxiedUrl = `${originUrl}/api/scrape?action=proxy_image&url=${encodeURIComponent(rawUrl)}`;
       if (!seen.has(proxiedUrl)) {
         seen.add(proxiedUrl);
-        const typeTag = /box-3D/i.test(rawUrl) ? '3D Box' : (/box-2D/i.test(rawUrl) ? 'Box' : 'Media');
+        let typeTag = 'Media';
+        if (/box-3D/i.test(rawUrl)) typeTag = '3D Box';
+        else if (/box-2D/i.test(rawUrl)) typeTag = '2D Box';
+        else if (/sstitle/i.test(rawUrl)) typeTag = 'Title';
+        else if (/wheel/i.test(rawUrl)) typeTag = 'Logo';
+        else if (/ss/i.test(rawUrl)) typeTag = 'Snap';
+
         results.push({
           artUrl: proxiedUrl,
           title: name,
           source: `ScreenScraper (${typeTag})`
         });
       }
+      if (results.length >= 16) break;
     }
 
-    // Also include standard regional box-2D endpoints as backup
-    for (const reg of regionOrder) {
-      const upstreamImgUrl = `https://www.screenscraper.fr/image.php?plateforme=${sysId}&gameid=${gid}&media=box-2D&region=${reg}&maxwidth=400`;
-      const proxiedUrl = `${originUrl}/api/scrape?action=proxy_image&url=${encodeURIComponent(upstreamImgUrl)}`;
+    // 2. Also probe standard regional 2D Box, 3D Box & Title Screen endpoints
+    const mediaTypes = [
+      { code: 'box-2D', label: '2D' },
+      { code: 'box-3D', label: '3D' },
+      { code: 'sstitle', label: 'Title' }
+    ];
+    for (const mType of mediaTypes) {
+      for (const reg of regionOrder) {
+        if (results.length >= 16) break;
+        const upstreamImgUrl = `https://www.screenscraper.fr/image.php?plateforme=${sysId}&gameid=${gid}&media=${mType.code}&region=${reg}&maxwidth=400`;
+        const proxiedUrl = `${originUrl}/api/scrape?action=proxy_image&url=${encodeURIComponent(upstreamImgUrl)}`;
 
-      if (!seen.has(proxiedUrl)) {
-        seen.add(proxiedUrl);
-        results.push({
-          artUrl: proxiedUrl,
-          title: name,
-          source: `ScreenScraper (${reg.toUpperCase()})`
-        });
+        if (!seen.has(proxiedUrl)) {
+          seen.add(proxiedUrl);
+          results.push({
+            artUrl: proxiedUrl,
+            title: name,
+            source: `ScreenScraper (${mType.label} · ${reg.toUpperCase()})`
+          });
+        }
       }
-      if (results.length >= 6) break;
     }
-    if (results.length >= 6) break;
+    if (results.length >= 16) break;
   }
 
   return results;
