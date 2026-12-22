@@ -115,7 +115,7 @@
           <circle cx="192" cy="73" r="10" fill="#000" />
         </svg>
         RetroVault
-        <span class="version-badge">V2.2</span>
+        <span class="version-badge">V2.1</span>
       </div>
     </div>
     <div class="section">
@@ -198,7 +198,7 @@
           <div style="display:flex; flex-direction:column; gap:6px; padding-top:2px;">
             <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
               <input type="checkbox" id="enableTheGamesDbChk" checked />
-              <span>Enable TheGamesDB Scraper (Works without API key)</span>
+              <span>Enable TheGamesDB Scraper (Keyless by default; API Key optional)</span>
             </label>
             <input type="text" id="tgdbApiKeyInput" placeholder="TheGamesDB Public API Key (optional)" style="padding:6px 8px; font-size:12px; border-radius:6px; border:1px solid #334155; background:#0f172a; color:#f8fafc;" />
           </div>
@@ -206,7 +206,7 @@
           <div style="display:flex; flex-direction:column; gap:6px; padding-top:2px;">
             <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
               <input type="checkbox" id="enableScreenScraperChk" checked />
-              <span>Enable ScreenScraper.fr Scraper (Works without credentials)</span>
+              <span>Enable ScreenScraper.fr Scraper (Keyless by default; Dev ID optional)</span>
             </label>
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
               <input type="text" id="ssDevIdInput" placeholder="ScreenScraper Dev ID (optional)" style="padding:6px 8px; font-size:12px; border-radius:6px; border:1px solid #334155; background:#0f172a; color:#f8fafc;" />
@@ -217,7 +217,7 @@
           </div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-top:2px;">
-            <span style="font-size:11px; color:#94a3b8;">Libretro, TheGamesDB &amp; ScreenScraper run automatically with zero keys.</span>
+            <span style="font-size:11px; color:#94a3b8;">Libretro, TheGamesDB &amp; ScreenScraper work automatically with zero API keys required.</span>
             <button type="button" class="btn" id="rescrapeAllBtn" style="width:auto; padding:5px 10px; font-size:12px; white-space:nowrap;">Re-Scrape Library</button>
           </div>
         </div>
@@ -247,7 +247,7 @@
   </div>
 
   <div class="modal-backdrop" id="chooseArtModal">
-    <div class="modal-box" style="max-width: 680px; width: 94%; max-height: 88vh; display: flex; flex-direction: column;">
+    <div class="modal-box" style="max-width: 720px; width: 94%; max-height: 88vh; display: flex; flex-direction: column;">
       <div class="modal-header">
         <div>
           <h3 id="chooseArtModalTitle" style="margin:0;">Choose Art</h3>
@@ -416,6 +416,8 @@
           return {
             ...defaults,
             ...parsed,
+            enableTheGamesDb: parsed.enableTheGamesDb !== undefined ? Boolean(parsed.enableTheGamesDb) : true,
+            enableScreenScraper: parsed.enableScreenScraper !== undefined ? Boolean(parsed.enableScreenScraper) : true,
             preferredRegion: VALID_REGIONS.has(parsed.preferredRegion) ? parsed.preferredRegion : 'USA'
           };
         } catch (e) {
@@ -446,8 +448,8 @@
 
       let activeProbeCount = 0;
       const probeQueue = [];
-      const MAX_CONCURRENT_PROBES = 4;
-      function scheduleProbe(fn) {
+      const MAX_CONCURRENT_PROBES = 6;
+      function scheduleProbe(fn, priority = false) {
         return new Promise((resolve) => {
           const run = () => {
             activeProbeCount++;
@@ -463,6 +465,7 @@
               });
           };
           if (activeProbeCount < MAX_CONCURRENT_PROBES) run();
+          else if (priority) probeQueue.unshift(run);
           else probeQueue.push(run);
         });
       }
@@ -844,7 +847,7 @@
 
       function isCachedArtAcceptable(titleKey, resolvedArtUrl) {
         if (!resolvedArtUrl) return false;
-        if (/thegamesdb\.net|screenscraper\.fr|wikimedia\.org|archive\.org|\/api\/scrape/i.test(resolvedArtUrl)) return true;
+        if (/thegamesdb\.net|screenscraper\.fr|\/api\/scrape|wikimedia\.org/i.test(resolvedArtUrl)) return true;
         const directUrl = DIRECT_ART_URLS[titleKey];
         if (directUrl && resolvedArtUrl !== directUrl) return false;
         const decoded = decodeURIComponent(resolvedArtUrl);
@@ -1160,25 +1163,28 @@
         return urls;
       }
 
-      function probeImageFast(url, timeoutMs = 8000) {
-        return scheduleProbe(() => new Promise((resolve) => {
-          const tester = new Image();
-          let settled = false;
-          const finish = (ok) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            tester.onload = tester.onerror = null;
-            resolve(ok);
-          };
-          const timer = setTimeout(() => {
-            tester.src = '';
-            finish(false);
-          }, timeoutMs);
-          tester.onload = () => finish(tester.naturalWidth > 0 && tester.naturalHeight > 0);
-          tester.onerror = () => finish(false);
-          tester.src = url;
-        }));
+      function probeImageFast(url, timeoutMs = 8000, priority = false, isStaleFn = null) {
+        return scheduleProbe(() => {
+          if (typeof isStaleFn === 'function' && isStaleFn()) return Promise.resolve(false);
+          return new Promise((resolve) => {
+            const tester = new Image();
+            let settled = false;
+            const finish = (ok) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              tester.onload = tester.onerror = null;
+              resolve(ok);
+            };
+            const timer = setTimeout(() => {
+              tester.src = '';
+              finish(false);
+            }, timeoutMs);
+            tester.onload = () => finish(tester.naturalWidth > 0 && tester.naturalHeight > 0);
+            tester.onerror = () => finish(false);
+            tester.src = url;
+          });
+        }, priority);
       }
 
       function applyResolvedMetadataToCard(game, imgEl, artUrl, newTitle, newYear) {
@@ -1203,12 +1209,13 @@
 
       async function resolveGameArtParallel(game, imgEl, gen) {
         if (!game || game.customArtUrl || gen !== artProbeGeneration) return;
+        const isStale = () => gen !== artProbeGeneration || !libraryMap.has(game.id);
         const cands = game.artCandidates || [];
         for (let i = 0; i < cands.length; i++) {
-          if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
+          if (isStale()) return;
           const c = cands[i];
-          const ok = await probeImageFast(c.url, 8000);
-          if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
+          const ok = await probeImageFast(c.url, 8000, false, isStale);
+          if (isStale()) return;
           if (ok) {
             game.artIndex = i;
             const actual = formatCanonicalTitle(c.dbName);
@@ -1218,14 +1225,13 @@
           }
         }
 
-        // Fuzzy GitHub repository tree fallback
         if (window.RetroVaultScrapers && typeof window.RetroVaultScrapers.findFuzzyRepoBoxarts === 'function') {
           const base = sanitizeArtName(cleanGameTitle(game.filename));
           const allBases = [...new Set([base, game.title, ...resolveAliasBases(game.filename, extractInternalHeaderTitle(game.romBytes, game.core))].filter(Boolean))];
           const fuzzyMatches = await window.RetroVaultScrapers.findFuzzyRepoBoxarts(game.repo, allBases, scraperSettings.preferredRegion);
           for (const m of fuzzyMatches) {
-            if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
-            if (await probeImageFast(m.url, 8000)) {
+            if (isStale()) return;
+            if (await probeImageFast(m.url, 8000, false, isStale)) {
               const actual = formatCanonicalTitle(m.dbName);
               applyResolvedMetadataToCard(game, imgEl, m.url, actual, null);
               await saveGameToDB(game);
@@ -1234,25 +1240,23 @@
           }
         }
 
-        // Keyless + API TheGamesDB lookup via scrapers.js & /api/scrape
-        if (scraperSettings.enableTheGamesDb && window.RetroVaultScrapers && typeof window.RetroVaultScrapers.queryTheGamesDbAll === 'function') {
+        if (scraperSettings.enableTheGamesDb && window.RetroVaultScrapers?.queryTheGamesDbAll) {
           const tgdbList = await window.RetroVaultScrapers.queryTheGamesDbAll(game, scraperSettings);
-          if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
+          if (isStale()) return;
           const front = tgdbList.find((item) => item.source.includes('Front')) || tgdbList[0];
-          if (front && front.artUrl && await probeImageFast(front.artUrl, 9000)) {
+          if (front && front.artUrl && await probeImageFast(front.artUrl, 9000, false, isStale)) {
             applyResolvedMetadataToCard(game, imgEl, front.artUrl, front.title, null);
             await saveGameToDB(game);
             return;
           }
         }
 
-        // Keyless + API ScreenScraper lookup via scrapers.js & /api/scrape
-        if (scraperSettings.enableScreenScraper && window.RetroVaultScrapers && typeof window.RetroVaultScrapers.queryScreenScraper === 'function') {
+        if (scraperSettings.enableScreenScraper && window.RetroVaultScrapers?.queryScreenScraper) {
           const ssRes = await window.RetroVaultScrapers.queryScreenScraper(game, scraperSettings);
-          if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
+          if (isStale()) return;
           if (ssRes) {
             let validExtArt = '';
-            if (ssRes.artUrl && await probeImageFast(ssRes.artUrl, 9000)) {
+            if (ssRes.artUrl && await probeImageFast(ssRes.artUrl, 9000, false, isStale)) {
               validExtArt = ssRes.artUrl;
             }
             const cleanTitle = ssRes.title ? (formatCanonicalTitle(ssRes.title) || ssRes.title) : '';
@@ -1275,8 +1279,11 @@
         targetArtGameId = game.id;
         chooseArtGeneration++;
         const gen = chooseArtGeneration;
+        const activeGameId = game.id;
+        const isModalStale = () => gen !== chooseArtGeneration || targetArtGameId !== activeGameId || !chooseArtModal.classList.contains('active');
+
         chooseArtModalTitle.textContent = `Choose Art — ${game.title}`;
-        chooseArtStatus.textContent = 'Searching Libretro, TheGamesDB & ScreenScraper...';
+        chooseArtStatus.textContent = 'Searching Libretro (Boxarts, Titles, Snaps, Fuzzy Index), TheGamesDB & ScreenScraper...';
         chooseArtGrid.innerHTML = '';
         chooseArtModal.classList.add('active');
 
@@ -1284,7 +1291,7 @@
         let foundCount = 0;
 
         const appendChoice = (url, sourceLabel, displayName) => {
-          if (!url || seenUrls.has(url) || gen !== chooseArtGeneration) return;
+          if (!url || seenUrls.has(url) || isModalStale()) return;
           seenUrls.add(url);
           foundCount++;
           chooseArtStatus.textContent = `${foundCount} image(s) found — click one to apply`;
@@ -1297,9 +1304,11 @@
             <span class="art-choice-name">${escapeHtml(displayName || game.title)}</span>
           `;
           card.addEventListener('click', async () => {
+            if (isModalStale()) return;
             game.customArtUrl = null;
             game.resolvedArtUrl = url;
             await saveGameToDB(game);
+            chooseArtGeneration++;
             chooseArtModal.classList.remove('active');
             renderGrid();
             showVaultFeedback(`Applied ${sourceLabel} art to ${game.title}.`);
@@ -1330,7 +1339,6 @@
           probeTasks.push({ url, source, name });
         };
 
-        // 1. All regional Boxarts across Libretro
         if (window.RetroVaultScrapers?.buildRegionOrderedLibretroCandidates) {
           for (const reg of orderedRegions) {
             const cands = window.RetroVaultScrapers.buildRegionOrderedLibretroCandidates({
@@ -1346,22 +1354,21 @@
               swapRomanArabicKeys,
               formatCanonicalTitle
             });
-            for (const c of cands.slice(0, 7)) {
+            for (const c of cands) {
               queueCandidate(c.url, `Boxart (${reg})`, c.dbName);
             }
           }
         }
 
-        // 2. Libretro Title Screens & Gameplay Snaps across regions
         const extraRegionTags = {
-          USA: ['(USA)', '(USA, Europe)', '(World)'],
-          Europe: ['(Europe)', '(USA, Europe)', '(World)'],
-          Japan: ['(Japan)', '(Japan, Korea)', '(Japan, USA)'],
+          USA: ['(USA)', '(USA, Europe)', '(World)', '(USA) (Rev 1)', '(USA) (Rev A)'],
+          Europe: ['(Europe)', '(USA, Europe)', '(World)', '(Europe) (En,Fr,De)'],
+          Japan: ['(Japan)', '(Japan, Korea)', '(Japan, USA)', '(Japan) (Rev 1)'],
           World: ['(World)', '(USA, Europe)']
         };
         for (const reg of orderedRegions) {
           const tags = extraRegionTags[reg] || [`(${reg})`];
-          for (const b of allBases.slice(0, 2)) {
+          for (const b of allBases.slice(0, 3)) {
             for (const tag of tags) {
               const variantName = `${b} ${tag}`;
               const enc = encodeURIComponent(variantName);
@@ -1379,58 +1386,53 @@
           }
         }
 
-        // 3. GitHub Repository Tree Fuzzy Match
         const fuzzyPromise = (window.RetroVaultScrapers?.findFuzzyRepoBoxarts)
-          ? window.RetroVaultScrapers.findFuzzyRepoBoxarts(game.repo, allBases, scraperSettings.preferredRegion)
+          ? window.RetroVaultScrapers.findFuzzyRepoBoxarts(game.repo, allBases, scraperSettings.preferredRegion, 25)
           : Promise.resolve([]);
 
-        // 4. TheGamesDB (Keyless + optional API via scrapers.js)
         const tgdbPromise = (scraperSettings.enableTheGamesDb && window.RetroVaultScrapers?.queryTheGamesDbAll)
           ? window.RetroVaultScrapers.queryTheGamesDbAll(game, scraperSettings)
           : Promise.resolve([]);
 
-        // 5. ScreenScraper.fr (Keyless + optional API via scrapers.js)
         const ssPromise = (scraperSettings.enableScreenScraper && window.RetroVaultScrapers?.queryScreenScraperAll)
           ? window.RetroVaultScrapers.queryScreenScraperAll(game, scraperSettings)
           : Promise.resolve([]);
 
         await Promise.all([
           Promise.all(probeTasks.map(async (item) => {
-            if (gen !== chooseArtGeneration) return;
-            if (await probeImageFast(item.url, 7000)) {
-              appendChoice(item.url, item.source, item.name);
+            if (isModalStale()) return;
+            if (await probeImageFast(item.url, 7000, true, isModalStale)) {
+              if (!isModalStale()) appendChoice(item.url, item.source, item.name);
             }
           })),
           fuzzyPromise.then(async (fuzzyList) => {
-            for (const item of (fuzzyList || [])) {
-              if (!item?.url || seenProbeUrl.has(item.url) || gen !== chooseArtGeneration) continue;
+            await Promise.all((fuzzyList || []).map(async (item) => {
+              if (!item?.url || seenProbeUrl.has(item.url) || isModalStale()) return;
               seenProbeUrl.add(item.url);
-              if (await probeImageFast(item.url, 7500)) {
-                appendChoice(item.url, item.source || 'Libretro Index', item.dbName);
+              if (await probeImageFast(item.url, 7500, true, isModalStale)) {
+                if (!isModalStale()) appendChoice(item.url, item.source || 'Libretro Index', item.dbName);
               }
-            }
+            }));
           }),
           tgdbPromise.then(async (tgdbList) => {
-            for (const item of (tgdbList || [])) {
-              if (item?.artUrl && gen === chooseArtGeneration) {
-                if (await probeImageFast(item.artUrl, 8500)) {
-                  appendChoice(item.artUrl, item.source, item.title);
-                }
+            await Promise.all((tgdbList || []).map(async (item) => {
+              if (!item?.artUrl || isModalStale()) return;
+              if (await probeImageFast(item.artUrl, 8500, true, isModalStale)) {
+                if (!isModalStale()) appendChoice(item.artUrl, item.source, item.title);
               }
-            }
+            }));
           }),
           ssPromise.then(async (ssList) => {
-            for (const ssRes of (ssList || [])) {
-              if (ssRes?.artUrl && gen === chooseArtGeneration) {
-                if (await probeImageFast(ssRes.artUrl, 8500)) {
-                  appendChoice(ssRes.artUrl, ssRes.source || 'ScreenScraper', ssRes.title || game.title);
-                }
+            await Promise.all((ssList || []).map(async (ssRes) => {
+              if (!ssRes?.artUrl || isModalStale()) return;
+              if (await probeImageFast(ssRes.artUrl, 8500, true, isModalStale)) {
+                if (!isModalStale()) appendChoice(ssRes.artUrl, ssRes.source || 'ScreenScraper', ssRes.title || game.title);
               }
-            }
+            }));
           })
         ]);
 
-        if (gen === chooseArtGeneration) {
+        if (!isModalStale()) {
           chooseArtStatus.textContent = foundCount > 0
             ? `${foundCount} image(s) available — click one to apply`
             : 'No online images found. Click "Upload Custom File" to pick a local image.';
@@ -1439,6 +1441,8 @@
 
       $('closeChooseArtModalBtn')?.addEventListener('click', () => {
         chooseArtGeneration++;
+        targetArtGameId = null;
+        chooseArtGrid.innerHTML = '';
         chooseArtModal.classList.remove('active');
       });
       $('uploadCustomArtFromModalBtn')?.addEventListener('click', () => {
@@ -1469,7 +1473,10 @@
           if (g) {
             g.customArtUrl = ev.target.result;
             await saveGameToDB(g);
-            if (chooseArtModal) chooseArtModal.classList.remove('active');
+            if (chooseArtModal) {
+              chooseArtGeneration++;
+              chooseArtModal.classList.remove('active');
+            }
             renderGrid();
           }
           artInput.value = '';
