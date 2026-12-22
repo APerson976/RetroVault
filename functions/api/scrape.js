@@ -1,422 +1,334 @@
 /**
- * Cloudflare Pages Function: /api/scrape
+ * RetroVault Keyless & Hybrid Artwork/Metadata Scrapers (scrapers.js)
  *
- * Server-side keyless scraper & hotlink-safe image proxy for RetroVault.
- * Handles:
- *  - ?action=tgdb&name=...&platform=...
- *  - ?action=screenscraper&name=...&platform=...&region=...
- *  - ?action=proxy_image&url=...
+ * Provides zero-configuration scraping for:
+ *  1. Libretro Thumbnails (Regional Boxarts, Titles, Snaps & GitHub Tree Fuzzy Index)
+ *  2. TheGamesDB (Keyless web-search / mirror fallback + optional API v1.1 support)
  */
+(() => {
+  'use strict';
 
-const TGDB_PLATFORM_IDS = {
-  NES: 7,
-  SNES: 6,
-  GB: 4,
-  GBC: 41,
-  GBA: 5,
-  Genesis: 36
-};
-
-const SS_SYSTEM_IDS = {
-  NES: 3,
-  SNES: 4,
-  GB: 9,
-  GBC: 10,
-  GBA: 12,
-  Genesis: 1
-};
-
-const ALLOWED_IMAGE_HOSTS = new Set([
-  'www.screenscraper.fr',
-  'screenscraper.fr',
-  'neoclone.screenscraper.fr',
-  'cdn.thegamesdb.net',
-  'thegamesdb.net'
-]);
-
-const STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'to', 'for', 'on', 'with', 'version', 'edition']);
-
-// Minimum byte size to reject ScreenScraper's small grey arcade cabinet "missing media" placeholder
-const MIN_VALID_IMAGE_BYTES = 5500;
-
-function jsonResponse(payload, status = 200, maxAge = 300) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': `public, max-age=${maxAge}`
-    }
-  });
-}
-
-function normalizeTitle(str) {
-  return String(str || '')
-    .replace(/&amp;/gi, '&')
-    .replace(/&#039;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    .replace(/<[^>]*>/g, ' ')
-    .toLowerCase()
-    .replace(/\bmegaman\b/g, 'mega man')
-    .replace(/\bviii\b/g, '8')
-    .replace(/\bvii\b/g, '7')
-    .replace(/\bvi\b/g, '6')
-    .replace(/\biv\b/g, '4')
-    .replace(/\bv\b/g, '5')
-    .replace(/\biii\b/g, '3')
-    .replace(/\bii\b/g, '2')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function significantTokens(str) {
-  return normalizeTitle(str)
-    .split(' ')
-    .filter((w) => w && !STOP_WORDS.has(w));
-}
-
-/**
- * Strict title matcher requiring >= 80% token overlap (and exact sequel number match)
- * so unrelated featured games (like Mega Man: The Wily Wars) are rejected.
- */
-function isStrictTitleMatch(queryTitle, candidateTitle) {
-  const qNorm = normalizeTitle(queryTitle);
-  const cNorm = normalizeTitle(candidateTitle);
-  if (!qNorm || !cNorm) return false;
-  if (qNorm === cNorm) return true;
-
-  // Ensure trailing sequel numbers match if present in query (e.g. "2" vs "3" or none)
-  const qNumMatch = qNorm.match(/\b([2-9]|10)\b\s*$/);
-  const cNumMatch = cNorm.match(/\b([2-9]|10)\b\s*$/);
-  if (qNumMatch && (!cNumMatch || qNumMatch[1] !== cNumMatch[1])) {
-    return false;
-  }
-
-  const qTokens = significantTokens(queryTitle);
-  const cTokens = significantTokens(candidateTitle);
-  if (!qTokens.length || !cTokens.length) return false;
-
-  const cSet = new Set(cTokens);
-  let hits = 0;
-  for (const t of qTokens) {
-    if (cSet.has(t)) hits++;
-  }
-
-  const queryCoverage = hits / qTokens.length;
-  const candidateCoverage = hits / cTokens.length;
-
-  return queryCoverage >= 0.8 && candidateCoverage >= 0.6;
-}
-
-function buildSearchHeaders(referer) {
-  return {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Referer': referer
+  const REGION_PRIORITY_MAP = {
+    USA: ['(USA)', '(USA, Europe)', '(World)', '(Japan, USA)', '(Europe)', '(Japan)', '(Japan, Korea)'],
+    Europe: ['(Europe)', '(USA, Europe)', '(World)', '(USA)', '(Japan)', '(Japan, Korea)'],
+    Japan: ['(Japan)', '(Japan, Korea)', '(Japan, USA)', '(World)', '(USA)', '(Europe)'],
+    World: ['(World)', '(USA, Europe)', '(USA)', '(Europe)', '(Japan)']
   };
-}
 
-/**
- * Extract verified TheGamesDB game cards and covers matching the query title
- */
-async function handleTheGamesDb(name, platform) {
-  const platformId = TGDB_PLATFORM_IDS[platform] || '';
-  const searchParams = new URLSearchParams({ name });
-  if (platformId) searchParams.append('platform_id[]', String(platformId));
+  const TGDB_PLATFORM_SLUGS = {
+    NES: { id: 7, slug: 'nintendo-entertainment-system-nes' },
+    SNES: { id: 6, slug: 'super-nintendo-snes' },
+    GB: { id: 4, slug: 'nintendo-game-boy' },
+    GBC: { id: 41, slug: 'nintendo-game-boy-color' },
+    GBA: { id: 5, slug: 'nintendo-game-boy-advance' },
+    Genesis: { id: 36, slug: 'sega-genesis' }
+  };
 
-  const targetUrl = `https://thegamesdb.net/search.php?${searchParams.toString()}`;
-  const resp = await fetch(targetUrl, {
-    headers: buildSearchHeaders('https://thegamesdb.net/')
-  });
+  // Public CORS-safe proxies for keyless web search fallback when running in a browser
+  const CORS_PROXIES = [
+    (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+    (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`
+  ];
 
-  if (!resp.ok) {
-    return jsonResponse({ results: [], error: `TGDB HTTP ${resp.status}` }, 200, 60);
+  // In-memory caches to keep scraping fast and avoid duplicate network calls
+  const repoTreeCache = new Map();
+  const tgdbQueryCache = new Map();
+
+  function normalizeText(str) {
+    return String(str || '')
+      .toLowerCase()
+      .replace(/\bmegaman\b/g, 'mega man')
+      .replace(/[_-]+/g, ' ')
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
-  const html = await resp.text();
-  const results = [];
-  const seen = new Set();
+  function tokenize(str) {
+    return normalizeText(str).split(' ').filter(Boolean);
+  }
 
-  // Match anchor cards on TheGamesDB search page to verify game title alongside cover art
-  const cardRegex = /<a\b[^>]*href=["']\/game\.php\?id=(\d+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let cardMatch;
+  function computeSimilarityScore(queryTitle, candidateTitle, preferredRegion = 'USA') {
+    const qNorm = normalizeText(queryTitle);
+    const cClean = String(candidateTitle || '').replace(/\s*\([^)]*\)/g, '').replace(/\.png$/i, '');
+    const cNorm = normalizeText(cClean);
+    if (!qNorm || !cNorm) return 0;
 
-  while ((cardMatch = cardRegex.exec(html)) !== null) {
-    const block = cardMatch[2];
-    const titleMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i) || block.match(/title=["']([^"']+)["']/i) || block.match(/alt=["']([^"']+)["']/i);
-    const cardTitle = titleMatch ? titleMatch[1].replace(/<[^>]*>/g, '').trim() : '';
-
-    if (cardTitle && !isStrictTitleMatch(name, cardTitle)) {
-      continue;
+    let score = 0;
+    if (qNorm === cNorm) score += 100;
+    else if (cNorm.startsWith(qNorm) || qNorm.startsWith(cNorm)) score += 70;
+    else {
+      const qTokens = new Set(tokenize(qNorm));
+      const cTokens = tokenize(cNorm);
+      let hits = 0;
+      for (const t of cTokens) {
+        if (qTokens.has(t)) hits++;
+      }
+      const union = new Set([...qTokens, ...cTokens]).size || 1;
+      score += Math.round((hits / union) * 65);
     }
 
-    const imgMatch = block.match(/(?:https:\/\/cdn\.thegamesdb\.net)?\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|jpeg|png|webp))/i);
-    if (imgMatch) {
-      const side = imgMatch[1].toLowerCase() === 'back' ? 'Back' : 'Front';
-      const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${imgMatch[1].toLowerCase()}/${imgMatch[2]}`;
-      if (!seen.has(medUrl)) {
-        seen.add(medUrl);
-        results.push({
-          artUrl: medUrl,
-          title: cardTitle || name,
-          source: `TheGamesDB (${side})`
+    // Apply regional bonus
+    const tags = REGION_PRIORITY_MAP[preferredRegion] || REGION_PRIORITY_MAP.USA;
+    for (let i = 0; i < tags.length; i++) {
+      if (String(candidateTitle).includes(tags[i])) {
+        score += (tags.length - i) * 5;
+        break;
+      }
+    }
+
+    // Penalize demos, betas, protos, hacks
+    if (/\((Beta|Proto|Demo|Sample|Promo|Unl)\b/i.test(candidateTitle)) {
+      score -= 35;
+    }
+
+    return score;
+  }
+
+  async function fetchWithCorsFallback(targetUrl, timeoutMs = 8500) {
+    // 1. Try direct fetch first
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4000);
+      const directResp = await fetch(targetUrl, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (directResp.ok) return await directResp.text();
+    } catch (e) {
+      // Expected for non-CORS endpoints in browser; fall through to proxies
+    }
+
+    // 2. Try CORS proxies sequentially
+    for (const buildProxy of CORS_PROXIES) {
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), timeoutMs);
+        const resp = await fetch(buildProxy(targetUrl), { signal: ctrl.signal });
+        clearTimeout(t);
+        if (resp.ok) {
+          const text = await resp.text();
+          if (text && text.length > 60) return text;
+        }
+      } catch (e) {
+        // Try next proxy
+      }
+    }
+    return '';
+  }
+
+  /**
+   * 1. Build region-prioritized Libretro thumbnail candidates
+   */
+  function buildRegionOrderedLibretroCandidates(opts) {
+    const {
+      noExt,
+      exSan,
+      base,
+      allBases = [],
+      extraExact = [],
+      directArtUrls = {},
+      nk = '',
+      repo = '',
+      preferredRegion = 'USA',
+      swapRomanArabicKeys = (k) => [k]
+    } = opts || {};
+
+    if (!repo) return [];
+
+    const seen = new Set();
+    const results = [];
+    const regionTags = REGION_PRIORITY_MAP[preferredRegion] || REGION_PRIORITY_MAP.USA;
+
+    const addCandidate = (url, dbName, source) => {
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      results.push({ url, dbName, source });
+    };
+
+    // Direct curated URLs first
+    for (const k of swapRomanArabicKeys(nk)) {
+      if (directArtUrls[k]) {
+        addCandidate(directArtUrls[k], base || noExt, 'Curated');
+      }
+    }
+
+    // Exact filename match in Libretro Boxarts
+    if (exSan && exSan !== base) {
+      addCandidate(
+        `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(exSan)}.png`,
+        noExt,
+        'Libretro Exact'
+      );
+    }
+
+    // Explicit alias matches
+    for (const aliasName of extraExact) {
+      addCandidate(
+        `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(aliasName)}.png`,
+        aliasName,
+        'Libretro Alias'
+      );
+    }
+
+    // Ordered regional boxarts across all candidate titles
+    for (const titleCandidate of allBases) {
+      if (!titleCandidate) continue;
+      for (const tag of regionTags) {
+        const fullName = `${titleCandidate} ${tag}`;
+        addCandidate(
+          `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(fullName)}.png`,
+          fullName,
+          `Libretro ${tag.replace(/[()]/g, '')}`
+        );
+      }
+      // Tagless fallback
+      addCandidate(
+        `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(titleCandidate)}.png`,
+        titleCandidate,
+        'Libretro'
+      );
+    }
+
+    return results;
+  }
+
+  /**
+   * 2. Fuzzy index lookup against Libretro's GitHub repository file tree
+   */
+  async function getRepoBoxartIndex(repo) {
+    if (!repo) return [];
+    if (repoTreeCache.has(repo)) return repoTreeCache.get(repo);
+
+    const promise = (async () => {
+      try {
+        const apiUrl = `https://api.github.com/repos/libretro-thumbnails/${repo}/git/trees/master?recursive=1`;
+        const resp = await fetch(apiUrl);
+        if (!resp.ok) return [];
+        const data = await resp.json();
+        const files = (data.tree || [])
+          .filter((item) => item.type === 'blob' && item.path.startsWith('Named_Boxarts/') && item.path.endsWith('.png'))
+          .map((item) => item.path.slice('Named_Boxarts/'.length, -4));
+        return files;
+      } catch (e) {
+        return [];
+      }
+    })();
+
+    repoTreeCache.set(repo, promise);
+    return promise;
+  }
+
+  async function findFuzzyRepoBoxarts(repo, candidateTitles = [], preferredRegion = 'USA') {
+    const index = await getRepoBoxartIndex(repo);
+    if (!index.length || !candidateTitles.length) return [];
+
+    const scored = [];
+    for (const fileBase of index) {
+      let bestScore = 0;
+      for (const qTitle of candidateTitles) {
+        const sc = computeSimilarityScore(qTitle, fileBase, preferredRegion);
+        if (sc > bestScore) bestScore = sc;
+      }
+      if (bestScore >= 55) {
+        scored.push({
+          score: bestScore,
+          dbName: fileBase,
+          source: 'Libretro Index',
+          url: `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(fileBase)}.png`
         });
       }
     }
-    if (results.length >= 16) break;
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, 8);
   }
 
-  return jsonResponse({ results });
-}
+  /**
+   * 3. TheGamesDB Scraper (Keyless Web Fallback + Optional API v1.1)
+   */
+  async function queryTheGamesDbAll(game, settings = {}) {
+    if (!game?.title) return [];
+    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'keyless'}`;
+    if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
 
-/**
- * Extract ScreenScraper game IDs only when the link text strictly matches the queried game name
- */
-function extractVerifiedScreenScraperIds(html, queryTitle) {
-  const ids = [];
-  const anchorRegex = /<a\b([^>]*)href=["']([^"']*(?:gameinfos\.php\?[^"']*(?:gameid|jeu|id)=|gameinfos(?:\/|%2F))(\d{1,8})[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
+    const task = (async () => {
+      const platformInfo = TGDB_PLATFORM_SLUGS[game.system];
+      const results = [];
+      const seen = new Set();
 
-  while ((m = anchorRegex.exec(html)) !== null) {
-    const attrs = m[1] || '';
-    const gid = m[3];
-    const innerHtml = m[4] || '';
+      const pushResult = (artUrl, title, source) => {
+        if (!artUrl || seen.has(artUrl)) return;
+        seen.add(artUrl);
+        results.push({ artUrl, title: title || game.title, source });
+      };
 
-    const titleAttrMatch = attrs.match(/\btitle=["']([^"']+)["']/i);
-    const altAttrMatch = innerHtml.match(/\balt=["']([^"']+)["']/i);
-    const visibleText = innerHtml.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      // Path A: Official API v1.1 if user optionally supplied an API key
+      if (settings.enableTheGamesDb && settings.tgdbApiKey && settings.tgdbApiKey.trim()) {
+        try {
+          const params = new URLSearchParams({
+            apikey: settings.tgdbApiKey.trim(),
+            name: game.title,
+            include: 'boxart'
+          });
+          if (platformInfo?.id) params.set('filter[platform]', String(platformInfo.id));
 
-    const candidateLabels = [
-      visibleText,
-      titleAttrMatch ? titleAttrMatch[1] : '',
-      altAttrMatch ? altAttrMatch[1] : ''
-    ].filter(Boolean);
+          const resp = await fetch(`https://api.thegamesdb.net/v1.1/Games/ByGameName?${params.toString()}`);
+          if (resp.ok) {
+            const json = await resp.json();
+            const gamesList = json?.data?.games || [];
+            const boxartMap = json?.include?.boxart?.data || {};
+            const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
 
-    if (!candidateLabels.length) continue;
-
-    const matched = candidateLabels.some((lbl) => isStrictTitleMatch(queryTitle, lbl));
-    if (matched && !ids.includes(gid)) {
-      ids.push(gid);
-      if (ids.length >= 4) break;
-    }
-  }
-
-  return ids;
-}
-
-/**
- * Extract the primary game title from a ScreenScraper game detail page
- */
-function extractScreenScraperPageTitle(detailHtml) {
-  const h1Match = detailHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  if (h1Match) {
-    const cleaned = h1Match[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (cleaned) return cleaned;
-  }
-  const titleTagMatch = detailHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  if (titleTagMatch) {
-    const rawTitle = titleTagMatch[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-    // Strip site suffix like " - ScreenScraper" or " - Mega Drive"
-    return rawTitle.split(/\s+[-|]\s+/)[0].trim();
-  }
-  return '';
-}
-
-/**
- * Search ScreenScraper.fr with strict 80%+ title validation on both search links and detail pages
- */
-async function handleScreenScraper(name, platform, region, requestOrigin) {
-  const sysId = SS_SYSTEM_IDS[platform] || '';
-  const candidateUrls = [
-    `https://www.screenscraper.fr/gameinfos.php?action=listejeux&plateforme=${sysId}&recherche=${encodeURIComponent(name)}`,
-    `https://www.screenscraper.fr/recherche.php?texte=${encodeURIComponent(name)}&plateforme=${sysId}`
-  ];
-
-  let gameIds = [];
-  for (const url of candidateUrls) {
-    try {
-      const resp = await fetch(url, {
-        headers: buildSearchHeaders('https://www.screenscraper.fr/')
-      });
-      if (resp.ok) {
-        const html = await resp.text();
-        const found = extractVerifiedScreenScraperIds(html, name);
-        for (const id of found) {
-          if (!gameIds.includes(id)) gameIds.push(id);
+            if (baseUrl) {
+              for (const g of gamesList.slice(0, 5)) {
+                const arts = boxartMap[String(g.id)] || [];
+                for (const a of arts) {
+                  if (a.type === 'boxart' && a.filename) {
+                    const side = a.side === 'back' ? 'Back' : 'Front';
+                    pushResult(`${baseUrl}${a.filename}`, g.game_title || game.title, `TheGamesDB (${side})`);
+                  }
+                }
+              }
+            }
+          }
+        } catch (e) {
+          // Fall back to keyless web lookup
         }
-        if (gameIds.length >= 3) break;
       }
-    } catch (e) {
-      // Continue to next endpoint
-    }
+
+      // Path B: Keyless Web Search Lookup on thegamesdb.net (Works with zero API key)
+      if (results.length === 0) {
+        const searchParams = new URLSearchParams({
+          name: game.title,
+          platform_id: platformInfo?.id ? String(platformInfo.id) : ''
+        });
+        const searchUrl = `https://thegamesdb.net/search.php?${searchParams.toString()}`;
+        const html = await fetchWithCorsFallback(searchUrl);
+
+        if (html) {
+          // Extract game cover thumbnails & titles directly from TheGamesDB search results HTML
+          const imgRegex = /https:\/\/cdn\.thegamesdb\.net\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|png|webp))/gi;
+          let match;
+          while ((match = imgRegex.exec(html)) !== null) {
+            const side = match[1].toLowerCase() === 'back' ? 'Back' : 'Front';
+            const filePart = match[2];
+            // Upgrade thumb URL to medium resolution for crisp card rendering
+            const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${match[1].toLowerCase()}/${filePart}`;
+            pushResult(medUrl, game.title, `TheGamesDB (${side})`);
+            if (results.length >= 6) break;
+          }
+        }
+      }
+
+      return results;
+    })();
+
+    tgdbQueryCache.set(cacheKey, task);
+    return task;
   }
 
-  if (!gameIds.length) {
-    return jsonResponse({ results: [] }, 200, 300);
-  }
-
-  const regionCodeMap = { USA: 'us', Europe: 'eu', Japan: 'jp', World: 'wor' };
-  const prefCode = regionCodeMap[region] || 'us';
-  const regionOrder = [...new Set([prefCode, 'us', 'wor', 'eu', 'jp'])];
-
-  const results = [];
-  const seen = new Set();
-
-  const pushMedia = (rawMediaUrl, gameTitle, label) => {
-    const proxied = `${requestOrigin}/api/scrape?action=proxy_image&url=${encodeURIComponent(rawMediaUrl)}`;
-    if (!seen.has(proxied)) {
-      seen.add(proxied);
-      results.push({
-        artUrl: proxied,
-        title: gameTitle,
-        source: label
-      });
-    }
+  window.RetroVaultScrapers = {
+    buildRegionOrderedLibretroCandidates,
+    findFuzzyRepoBoxarts,
+    queryTheGamesDbAll
   };
-
-  for (const gid of gameIds.slice(0, 3)) {
-    let verifiedPageTitle = '';
-    let detailHtml = '';
-
-    try {
-      const detailUrl = `https://www.screenscraper.fr/gameinfos.php?gameid=${gid}${sysId ? `&plateforme=${sysId}` : ''}`;
-      const detailResp = await fetch(detailUrl, {
-        headers: buildSearchHeaders('https://www.screenscraper.fr/')
-      });
-      if (detailResp.ok) {
-        detailHtml = await detailResp.text();
-        verifiedPageTitle = extractScreenScraperPageTitle(detailHtml);
-      }
-    } catch (e) {
-      // Skip if detail page cannot be fetched
-    }
-
-    // Strict check: verify the actual ScreenScraper game page title matches >= 80% of the queried title
-    if (!verifiedPageTitle || !isStrictTitleMatch(name, verifiedPageTitle)) {
-      continue;
-    }
-
-    // Extract direct image.php URLs belonging strictly to this verified gameid
-    if (detailHtml) {
-      const mediaRegex = /(?:https?:\/\/(?:www\.|neoclone\.)?screenscraper\.fr)?\/image\.php\?[^"'\s<>]+/gi;
-      let m;
-      while ((m = mediaRegex.exec(detailHtml)) !== null) {
-        let raw = m[0].replace(/&amp;/g, '&');
-        if (raw.startsWith('/')) raw = `https://www.screenscraper.fr${raw}`;
-
-        const idParamMatch = raw.match(/(?:gameid|jeu)=(\d+)/i);
-        if (!idParamMatch || idParamMatch[1] !== gid) continue;
-
-        if (/media=(box-2D|box-3D|ss|sstitle|wheel|support-2D)/i.test(raw)) {
-          const typeMatch = raw.match(/media=([^&]+)/i);
-          const regMatch = raw.match(/region=([^&]+)/i);
-          const mType = typeMatch ? typeMatch[1].toUpperCase() : 'MEDIA';
-          const mReg = regMatch ? regMatch[1].toUpperCase() : 'INT';
-          pushMedia(raw, verifiedPageTitle, `ScreenScraper (${mType} - ${mReg})`);
-          if (results.length >= 16) break;
-        }
-      }
-    }
-
-    // Add standard 2D & 3D boxart URLs for the verified game ID across preferred regions
-    if (results.length < 16) {
-      const mediaTypes = [
-        { code: 'box-2D', label: '2D' },
-        { code: 'box-3D', label: '3D' },
-        { code: 'sstitle', label: 'TITLE' },
-        { code: 'ss', label: 'SNAP' }
-      ];
-      for (const mt of mediaTypes) {
-        for (const reg of regionOrder) {
-          const directImgUrl = `https://www.screenscraper.fr/image.php?plateforme=${sysId}&gameid=${gid}&media=${mt.code}&region=${reg}&maxwidth=420`;
-          pushMedia(directImgUrl, verifiedPageTitle, `ScreenScraper (${mt.label} - ${reg.toUpperCase()})`);
-          if (results.length >= 16) break;
-        }
-        if (results.length >= 16) break;
-      }
-    }
-
-    if (results.length >= 16) break;
-  }
-
-  return jsonResponse({ results: results.slice(0, 16) });
-}
-
-/**
- * Hotlink-safe image proxy that rejects ScreenScraper's tiny grey arcade cabinet placeholder
- */
-async function handleProxyImage(imageUrl) {
-  if (!imageUrl) return new Response('Missing url', { status: 400 });
-
-  let parsed;
-  try {
-    parsed = new URL(imageUrl);
-  } catch (e) {
-    return new Response('Invalid url', { status: 400 });
-  }
-
-  if (!ALLOWED_IMAGE_HOSTS.has(parsed.hostname)) {
-    return new Response('Host not allowed', { status: 403 });
-  }
-
-  const upstream = await fetch(parsed.toString(), {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-      'Referer': `${parsed.origin}/`
-    }
-  });
-
-  if (!upstream.ok) {
-    return new Response('Upstream image not found', { status: 404 });
-  }
-
-  const contentType = upstream.headers.get('Content-Type') || '';
-  if (!contentType.startsWith('image/')) {
-    return new Response('Not an image', { status: 404 });
-  }
-
-  const buffer = await upstream.arrayBuffer();
-
-  // Filter out ScreenScraper's tiny grey arcade cabinet "No Image Available" placeholder (< 5.5 KB)
-  if (parsed.hostname.includes('screenscraper.fr') && buffer.byteLength < MIN_VALID_IMAGE_BYTES) {
-    return new Response('Placeholder image filtered', { status: 404 });
-  }
-
-  return new Response(buffer, {
-    status: 200,
-    headers: {
-      'Content-Type': contentType,
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=86400'
-    }
-  });
-}
-
-export async function onRequestGet(context) {
-  const url = new URL(context.request.url);
-  const action = url.searchParams.get('action') || '';
-  const name = (url.searchParams.get('name') || '').trim();
-  const platform = (url.searchParams.get('platform') || '').trim();
-  const region = (url.searchParams.get('region') || 'USA').trim();
-
-  if (action === 'proxy_image') {
-    return handleProxyImage(url.searchParams.get('url') || '');
-  }
-
-  if (!name) {
-    return jsonResponse({ results: [], error: 'Missing name parameter' }, 400, 0);
-  }
-
-  if (action === 'tgdb') {
-    return handleTheGamesDb(name, platform);
-  }
-
-  if (action === 'screenscraper') {
-    return handleScreenScraper(name, platform, region, url.origin);
-  }
-
-  return jsonResponse({ error: 'Unknown action' }, 400, 0);
-}
+})();
