@@ -25,6 +25,11 @@
     Genesis: { id: 36, slug: 'sega-genesis' }
   };
 
+  const ROMHACK_OR_UNOFFICIAL_RE =
+    /\b(?:hack|romhack|rom\s*hack|fangame|fan\s*game|fan\s*made|homebrew|bootleg|pirate|unlicensed|unl|proto|prototype|beta|demo|sample|kiosk|translation|translated|redux|kaizo|randomizer)\b/i;
+
+  const TITLE_STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'to']);
+
   // In-memory caches to keep scraping fast and prevent LaunchBox rate limits
   const repoTreeCache = new Map();
   const tgdbQueryCache = new Map();
@@ -49,9 +54,21 @@
   function normalizeText(str) {
     return String(str || '')
       .toLowerCase()
+      .replace(/&amp;/g, 'and')
       .replace(/\bmegaman\b/g, 'mega man')
+      .replace(/\s*\([^)]*\)/g, ' ')
+      .replace(/\s*\[[^\]]*\]/g, ' ')
+      .replace(/\.png$/i, '')
       .replace(/[_-]+/g, ' ')
       .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\bviii\b/g, '8')
+      .replace(/\bvii\b/g, '7')
+      .replace(/\bvi\b/g, '6')
+      .replace(/\biv\b/g, '4')
+      .replace(/\bv\b/g, '5')
+      .replace(/\biii\b/g, '3')
+      .replace(/\bii\b/g, '2')
+      .replace(/\bi\b/g, '1')
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -60,25 +77,58 @@
     return normalizeText(str).split(' ').filter(Boolean);
   }
 
-  function computeSimilarityScore(queryTitle, candidateTitle, preferredRegion = 'USA') {
-    const qNorm = normalizeText(queryTitle);
-    const cClean = String(candidateTitle || '').replace(/\s*\([^)]*\)/g, '').replace(/\.png$/i, '');
-    const cNorm = normalizeText(cClean);
-    if (!qNorm || !cNorm) return 0;
+  function extractNumericTokens(tokens) {
+    return tokens.filter((t) => /^\d+$/.test(t));
+  }
 
-    let score = 0;
-    if (qNorm === cNorm) score += 100;
-    else if (cNorm.startsWith(qNorm) || qNorm.startsWith(cNorm)) score += 70;
-    else {
-      const qTokens = new Set(tokenize(qNorm));
-      const cTokens = tokenize(cNorm);
-      let hits = 0;
-      for (const t of cTokens) {
-        if (qTokens.has(t)) hits++;
-      }
-      const union = new Set([...qTokens, ...cTokens]).size || 1;
-      score += Math.round((hits / union) * 65);
+  /**
+   * Universal near-exact title verification across all games & series:
+   * - Rejects ROM hacks, fan games, homebrew, bootlegs, prototypes, demos, and translations
+   * - Enforces exact parity on numeric/Roman-numeral sequel identifiers across any franchise
+   * - Requires high bidirectional token overlap so sequels, prequels, and spin-offs never cross-match
+   */
+  function isNearExactTitleMatch(queryTitle, candidateTitle) {
+    const rawCand = String(candidateTitle || '');
+    if (ROMHACK_OR_UNOFFICIAL_RE.test(rawCand)) return false;
+
+    const qNorm = normalizeText(queryTitle);
+    const cNorm = normalizeText(rawCand);
+    if (!qNorm || !cNorm) return false;
+    if (qNorm === cNorm) return true;
+
+    const qToks = tokenize(qNorm);
+    const cToks = tokenize(cNorm);
+    if (!qToks.length || !cToks.length) return false;
+
+    const qNums = extractNumericTokens(qToks);
+    const cNums = extractNumericTokens(cToks);
+    if (qNums.join(',') !== cNums.join(',')) return false;
+
+    const qCore = qToks.filter((t) => !TITLE_STOP_WORDS.has(t));
+    const cCore = cToks.filter((t) => !TITLE_STOP_WORDS.has(t));
+    if (!qCore.length || !cCore.length) return false;
+
+    if (qCore.join(' ') === cCore.join(' ')) return true;
+
+    const qSet = new Set(qCore);
+    const cSet = new Set(cCore);
+    let hits = 0;
+    for (const t of qSet) {
+      if (cSet.has(t)) hits++;
     }
+
+    const queryCoverage = hits / qSet.size;
+    const candidatePrecision = hits / cSet.size;
+
+    return queryCoverage >= 0.9 && candidatePrecision >= 0.85;
+  }
+
+  function computeSimilarityScore(queryTitle, candidateTitle, preferredRegion = 'USA') {
+    if (!isNearExactTitleMatch(queryTitle, candidateTitle)) return 0;
+
+    const qNorm = normalizeText(queryTitle);
+    const cNorm = normalizeText(candidateTitle);
+    let score = qNorm === cNorm ? 100 : 88;
 
     const tags = REGION_PRIORITY_MAP[preferredRegion] || REGION_PRIORITY_MAP.USA;
     for (let i = 0; i < tags.length; i++) {
@@ -86,10 +136,6 @@
         score += (tags.length - i) * 5;
         break;
       }
-    }
-
-    if (/\((Beta|Proto|Demo|Sample|Promo|Unl)\b/i.test(candidateTitle)) {
-      score -= 35;
     }
 
     return score;
@@ -175,7 +221,7 @@
   }
 
   /**
-   * 2. Fuzzy index lookup against Libretro's GitHub repository file tree
+   * 2. Fuzzy index lookup against Libretro's GitHub repository file tree (Near-Exact Only)
    */
   async function getRepoBoxartIndex(repo) {
     if (!repo) return [];
@@ -210,7 +256,7 @@
         const sc = computeSimilarityScore(qTitle, fileBase, preferredRegion);
         if (sc > bestScore) bestScore = sc;
       }
-      if (bestScore >= 55) {
+      if (bestScore >= 85) {
         scored.push({
           score: bestScore,
           dbName: fileBase,
@@ -244,11 +290,13 @@
         const resp = await fetch(`/api/scrape?${params.toString()}`);
         if (!resp.ok) return [];
         const json = await resp.json();
-        return (json.results || []).map((item) => ({
-          artUrl: proxyImageUrlIfNeeded(item.artUrl),
-          title: item.title || game.title,
-          source: item.source || 'LaunchBox (Front)'
-        }));
+        return (json.results || [])
+          .filter((item) => !item.title || isNearExactTitleMatch(game.title, item.title))
+          .map((item) => ({
+            artUrl: proxyImageUrlIfNeeded(item.artUrl),
+            title: item.title || game.title,
+            source: item.source || 'LaunchBox (Front)'
+          }));
       } catch (e) {
         return [];
       }
@@ -278,7 +326,6 @@
         results.push({ artUrl, title: title || game.title, source });
       };
 
-      // Fetch TheGamesDB and LaunchBox Front Box Art in parallel
       const tgdbPromise = (async () => {
         const tgdbItems = [];
         // Optional official API v1.1 if user provided a key
@@ -299,14 +346,17 @@
               const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
 
               if (baseUrl) {
-                for (const g of gamesList.slice(0, 5)) {
+                for (const g of gamesList.slice(0, 8)) {
+                  const candidateName = g.game_title || '';
+                  if (!isNearExactTitleMatch(game.title, candidateName)) continue;
+
                   const arts = boxartMap[String(g.id)] || [];
                   for (const a of arts) {
                     if (a.type === 'boxart' && a.filename) {
                       const side = a.side === 'back' ? 'Back' : 'Front';
                       tgdbItems.push({
                         artUrl: `${baseUrl}${a.filename}`,
-                        title: g.game_title || game.title,
+                        title: candidateName || game.title,
                         source: `TheGamesDB (${side})`
                       });
                     }
@@ -331,6 +381,7 @@
             if (resp.ok) {
               const json = await resp.json();
               for (const item of json.results || []) {
+                if (item.title && !isNearExactTitleMatch(game.title, item.title)) continue;
                 tgdbItems.push({
                   artUrl: item.artUrl,
                   title: item.title || game.title,
@@ -349,7 +400,6 @@
 
       const [tgdbItems, lbItems] = await Promise.all([tgdbPromise, lbPromise]);
 
-      // Interleave Front Box Art results cleanly
       for (const item of tgdbItems) {
         if (item.source.includes('Front')) pushResult(item.artUrl, item.title, item.source);
       }
