@@ -1,20 +1,19 @@
 /**
  * Cloudflare Pages Function: /api/scrape
  *
- * Server-side keyless scraper & image proxy for RetroVault on Cloudflare Pages.
- * Supports:
+ * Server-side keyless metadata & cover proxy for RetroVault:
  *  - ?action=tgdb&name=...&platform=...
- *  - ?action=launchbox&name=...&platform=...&region=... (Front Box Art only, rate-limit safe)
+ *  - ?action=launchbox&name=...&platform=...&region=... (Front Box Art ONLY)
  *  - ?action=proxy_image&url=...
  */
 
-const TGDB_PLATFORMS = {
-  NES: 7,
-  SNES: 6,
-  GB: 4,
-  GBC: 41,
-  GBA: 5,
-  Genesis: 36
+const TGDB_PLATFORM_IDS = {
+  NES: '7',
+  SNES: '6',
+  GB: '4',
+  GBC: '41',
+  GBA: '5',
+  Genesis: '36'
 };
 
 const LAUNCHBOX_PLATFORM_NAMES = {
@@ -26,54 +25,33 @@ const LAUNCHBOX_PLATFORM_NAMES = {
   Genesis: 'Sega Genesis'
 };
 
-const LAUNCHBOX_REGION_ORDER = {
-  USA: ['North America', 'United States', 'World', 'Europe', 'Japan'],
-  Europe: ['Europe', 'United Kingdom', 'World', 'North America', 'United States', 'Japan'],
-  Japan: ['Japan', 'Asia', 'World', 'North America', 'United States', 'Europe'],
-  World: ['World', 'North America', 'United States', 'Europe', 'Japan']
-};
-
 const ALLOWED_IMAGE_HOSTS = [
   'cdn.thegamesdb.net',
-  'images.launchbox-app.com'
+  'images.launchbox-app.com',
+  'gamesdb-images.launchbox-app.com'
 ];
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const BROWSER_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+  'Accept':
+    'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9'
+};
 
-function corsHeaders(extra = {}) {
-  return {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    ...extra
-  };
-}
-
-function jsonResponse(data, status = 200, maxAge = 600) {
-  return new Response(JSON.stringify(data), {
+function jsonResponse(payload, status = 200, maxAgeSec = 900) {
+  return new Response(JSON.stringify(payload), {
     status,
-    headers: corsHeaders({
+    headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': `public, max-age=${maxAge}`
-    })
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': `public, max-age=${maxAgeSec}`
+    }
   });
 }
 
-function decodeHtmlEntities(str) {
-  return String(str || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function normalizeTitle(str) {
-  return decodeHtmlEntities(str)
+  return String(str || '')
     .toLowerCase()
     .replace(/\bmegaman\b/g, 'mega man')
     .replace(/[^a-z0-9\s]/g, ' ')
@@ -81,277 +59,269 @@ function normalizeTitle(str) {
     .trim();
 }
 
-function scoreTitleMatch(queryTitle, candidateTitle) {
+function isStrictTitleMatch(queryTitle, candidateTitle) {
   const qNorm = normalizeTitle(queryTitle);
   const cNorm = normalizeTitle(candidateTitle);
-  if (!qNorm || !cNorm) return 0;
-  if (qNorm === cNorm) return 100;
+  if (!qNorm || !cNorm) return false;
+  if (qNorm === cNorm || cNorm.startsWith(qNorm) || qNorm.startsWith(cNorm)) return true;
 
-  const qTokens = qNorm.split(' ').filter(Boolean);
-  const cTokens = cNorm.split(' ').filter(Boolean);
-  if (!qTokens.length || !cTokens.length) return 0;
+  const qTokens = qNorm.split(' ').filter((t) => t.length > 1 || /^\d+$/.test(t));
+  const cSet = new Set(cNorm.split(' '));
+  if (!qTokens.length) return false;
 
-  // Enforce trailing sequel number match when present
-  const qNum = qTokens[qTokens.length - 1];
-  const cNum = cTokens[cTokens.length - 1];
-  if (/^(?:[2-9]|ii|iii|iv|v|vi)$/.test(qNum) && qNum !== cNum) {
-    return 0;
-  }
+  const trailingNum = qTokens.find((t) => /^\d+$/.test(t));
+  if (trailingNum && !cSet.has(trailingNum)) return false;
 
-  const cSet = new Set(cTokens);
-  let hits = 0;
+  let matched = 0;
   for (const t of qTokens) {
-    if (cSet.has(t)) hits++;
+    if (cSet.has(t)) matched++;
   }
-  const ratio = hits / qTokens.length;
-  if (ratio < 0.8) return 0;
-
-  const extraPenalty = Math.max(0, cTokens.length - qTokens.length) * 5;
-  return Math.max(1, Math.round(ratio * 90) - extraPenalty);
+  return matched / qTokens.length >= 0.8;
 }
 
 /**
- * 1. Keyless TheGamesDB Scraper
+ * 1. TheGamesDB Keyless Search Scraper
  */
-async function handleTheGamesDb(name, platform) {
-  const platformId = TGDB_PLATFORMS[platform] || '';
-  const params = new URLSearchParams({ name });
-  if (platformId) params.set('platform_id[]', String(platformId));
+async function handleTheGamesDb(url) {
+  const name = (url.searchParams.get('name') || '').trim();
+  const platform = (url.searchParams.get('platform') || '').trim();
+  if (!name) return jsonResponse({ results: [] });
 
-  const searchUrl = `https://thegamesdb.net/search.php?${params.toString()}`;
-  const resp = await fetch(searchUrl, {
-    headers: {
-      'User-Agent': UA,
-      'Accept': 'text/html,application/xhtml+xml',
-      'Referer': 'https://thegamesdb.net/'
-    }
-  });
+  const platformId = TGDB_PLATFORM_IDS[platform] || '';
+  const searchParams = new URLSearchParams({ name });
+  if (platformId) searchParams.append('platform_id[]', platformId);
 
-  if (!resp.ok) {
-    return jsonResponse({ results: [], error: `TGDB HTTP ${resp.status}` }, 200, 120);
-  }
+  const targetUrl = `https://thegamesdb.net/search.php?${searchParams.toString()}`;
+  const resp = await fetch(targetUrl, { headers: BROWSER_HEADERS });
+  if (!resp.ok) return jsonResponse({ results: [], error: `TGDB HTTP ${resp.status}` }, 200, 120);
 
   const html = await resp.text();
   const results = [];
   const seen = new Set();
 
-  const imgRegex = /(?:https:\/\/cdn\.thegamesdb\.net)?\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|jpeg|png|webp))/gi;
-  let match;
-  while ((match = imgRegex.exec(html)) !== null) {
-    const side = match[1].toLowerCase() === 'back' ? 'Back' : 'Front';
-    const filePart = match[2];
-    const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${match[1].toLowerCase()}/${filePart}`;
-    if (!seen.has(medUrl)) {
-      seen.add(medUrl);
-      results.push({
-        artUrl: medUrl,
-        title: name,
-        source: `TheGamesDB (${side})`
-      });
+  // Extract game cards pairing cover art with title text to reject unrelated sidebar items
+  const cardRegex = /<a[^>]+href=["'][^"']*game\.php\?id=(\d+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let cardMatch;
+  while ((cardMatch = cardRegex.exec(html)) !== null) {
+    const inner = cardMatch[2];
+    const titleMatch =
+      inner.match(/<p[^>]*>([^<]+)<\/p>/i) ||
+      inner.match(/alt=["']([^"']+)["']/i) ||
+      inner.match(/title=["']([^"']+)["']/i);
+    const cardTitle = titleMatch ? titleMatch[1].replace(/\s+/g, ' ').trim() : '';
+
+    if (cardTitle && !isStrictTitleMatch(name, cardTitle)) continue;
+
+    const imgRegex =
+      /(?:https:\/\/cdn\.thegamesdb\.net)?\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|jpeg|png|webp))/gi;
+    let imgMatch;
+    while ((imgMatch = imgRegex.exec(inner)) !== null) {
+      const sideRaw = imgMatch[1].toLowerCase();
+      const sideLabel = sideRaw === 'back' ? 'Back' : 'Front';
+      const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${sideRaw}/${imgMatch[2]}`;
+      if (!seen.has(medUrl)) {
+        seen.add(medUrl);
+        results.push({
+          artUrl: medUrl,
+          title: cardTitle || name,
+          source: `TheGamesDB (${sideLabel})`
+        });
+      }
     }
-    if (results.length >= 16) break;
+    if (results.length >= 12) break;
   }
 
-  return jsonResponse({ results }, 200, 900);
+  return jsonResponse({ results });
 }
 
 /**
- * 2. Rate-Limit-Safe LaunchBox Games Database Scraper (Front Box Art ONLY)
- *    - Fetches at most 1 search page + 1 top-matching game details page
- *    - Extracts strictly "Box - Front" images (max 2 covers) to avoid rate limits
+ * 2. LaunchBox Games Database Scraper (Front Box Art ONLY, Rate-Limit Safe)
  */
-async function handleLaunchBoxFrontBox(name, platform, region = 'USA') {
-  const targetPlatform = LAUNCHBOX_PLATFORM_NAMES[platform] || '';
-  const searchUrl = `https://gamesdb.launchbox-app.com/games/results/${encodeURIComponent(name)}`;
+async function handleLaunchBox(url) {
+  const name = (url.searchParams.get('name') || '').trim();
+  const platform = (url.searchParams.get('platform') || '').trim();
+  const region = (url.searchParams.get('region') || 'USA').trim();
+  if (!name) return jsonResponse({ results: [] });
 
+  const lbPlatform = LAUNCHBOX_PLATFORM_NAMES[platform] || '';
+  const searchParams = new URLSearchParams({ title: name });
+  if (lbPlatform) searchParams.set('platform', lbPlatform);
+
+  const searchUrl = `https://gamesdb.launchbox-app.com/games/results/?${searchParams.toString()}`;
   const searchResp = await fetch(searchUrl, {
     headers: {
-      'User-Agent': UA,
-      'Accept': 'text/html,application/xhtml+xml',
-      'Referer': 'https://gamesdb.launchbox-app.com/'
+      ...BROWSER_HEADERS,
+      Referer: 'https://gamesdb.launchbox-app.com/'
     }
   });
 
   if (!searchResp.ok) {
-    return jsonResponse({ results: [], error: `LaunchBox HTTP ${searchResp.status}` }, 200, 300);
+    return jsonResponse({ results: [], error: `LaunchBox Search HTTP ${searchResp.status}` }, 200, 180);
   }
 
   const searchHtml = await searchResp.text();
 
-  // Match game result cards linking to /games/details/{id}-{slug}
-  const cardRegex = /<a[^>]+href=["'](\/games\/details\/(\d+)[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
-  let bestMatch = null;
+  // Match the single best-scoring game details link (/games/details/{id}-{slug})
+  const linkRegex = /href=["'](?:https:\/\/gamesdb\.launchbox-app\.com)?\/games\/details\/(\d+-[a-z0-9-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let bestSlug = null;
+  let bestTitle = name;
   let m;
 
-  while ((m = cardRegex.exec(searchHtml)) !== null) {
-    const detailPath = m[1];
-    const blockText = decodeHtmlEntities(m[3]);
-    if (!blockText) continue;
+  while ((m = linkRegex.exec(searchHtml)) !== null) {
+    const slug = m[1];
+    const cleanText = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const slugTitle = slug.replace(/^\d+-/, '').replace(/-/g, ' ');
+    const candidateTitle = cleanText.length >= 2 ? cleanText : slugTitle;
 
-    // Platform filter: if targetPlatform is known, require the card text to mention it
-    if (targetPlatform && !blockText.toLowerCase().includes(targetPlatform.toLowerCase())) {
-      continue;
-    }
-
-    // Extract title portion before platform name
-    const titlePart = targetPlatform
-      ? blockText.split(new RegExp(targetPlatform.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'))[0].trim()
-      : blockText;
-
-    const score = scoreTitleMatch(name, titlePart || blockText);
-    if (score > 0 && (!bestMatch || score > bestMatch.score)) {
-      bestMatch = {
-        score,
-        detailUrl: `https://gamesdb.launchbox-app.com${detailPath}`,
-        matchedTitle: titlePart || name
-      };
+    if (isStrictTitleMatch(name, candidateTitle)) {
+      bestSlug = slug;
+      bestTitle = candidateTitle;
+      break;
     }
   }
 
-  if (!bestMatch) {
-    return jsonResponse({ results: [] }, 200, 900);
+  if (!bestSlug) {
+    return jsonResponse({ results: [] }, 200, 600);
   }
 
-  // Fetch ONLY the single top-matching game page
-  const detailResp = await fetch(bestMatch.detailUrl, {
+  // Fetch LaunchBox's dedicated images page (/games/images/{id}-{slug}) where Box - Front entries live
+  const imagesUrl = `https://gamesdb.launchbox-app.com/games/images/${bestSlug}`;
+  const imagesResp = await fetch(imagesUrl, {
     headers: {
-      'User-Agent': UA,
-      'Accept': 'text/html,application/xhtml+xml',
-      'Referer': searchUrl
+      ...BROWSER_HEADERS,
+      Referer: searchUrl
     }
   });
 
-  if (!detailResp.ok) {
-    return jsonResponse({ results: [], error: `LaunchBox Detail HTTP ${detailResp.status}` }, 200, 300);
+  if (!imagesResp.ok) {
+    return jsonResponse({ results: [], error: `LaunchBox Images HTTP ${imagesResp.status}` }, 200, 180);
   }
 
-  const detailHtml = await detailResp.text();
-  const frontCandidates = [];
-  const seenUrls = new Set();
+  const imagesHtml = await imagesResp.text();
+  const frontCovers = [];
+  const seen = new Set();
 
-  // Extract ONLY images explicitly tagged as "Box - Front"
-  const imgTagRegex = /<img\b[^>]*>/gi;
-  let imgMatch;
-  while ((imgMatch = imgTagRegex.exec(detailHtml)) !== null) {
-    const tag = imgMatch[0];
-    if (!/Box\s*-\s*Front/i.test(tag)) continue;
+  // Match image links/cards whose caption, alt, or title explicitly specifies "Box - Front"
+  const mediaBlockRegex =
+    /<a[^>]+href=["'](https:\/\/(?:images|gamesdb-images)\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let blockMatch;
 
-    const srcMatch = tag.match(/\b(?:src|data-src)=["'](https:\/\/images\.launchbox-app\.com\/[^"']+)["']/i);
-    if (!srcMatch) continue;
+  while ((blockMatch = mediaBlockRegex.exec(imagesHtml)) !== null) {
+    const imgUrl = blockMatch[1];
+    const innerHtml = blockMatch[2];
+    const nearbyContext = imagesHtml.slice(
+      Math.max(0, blockMatch.index - 120),
+      Math.min(imagesHtml.length, blockMatch.index + blockMatch[0].length + 280)
+    );
 
-    const imgUrl = srcMatch[1];
-    if (seenUrls.has(imgUrl)) continue;
-    seenUrls.add(imgUrl);
+    const isFrontBox = /Box\s*-\s*Front/i.test(innerHtml) || /Box\s*-\s*Front/i.test(nearbyContext);
+    const isBackOr3D = /Box\s*-\s*(?:Back|3D|Spine)/i.test(innerHtml);
+    if (!isFrontBox || isBackOr3D || seen.has(imgUrl)) continue;
 
-    const altMatch = tag.match(/\balt=["']([^"']*)["']/i);
-    const altText = decodeHtmlEntities(altMatch ? altMatch[1] : '');
+    seen.add(imgUrl);
 
-    frontCandidates.push({
+    let detectedRegion = 'World';
+    if (/North America|United States|\bUSA\b/i.test(nearbyContext)) detectedRegion = 'USA';
+    else if (/\bEurope\b|\bUK\b|\bGermany\b|\bFrance\b/i.test(nearbyContext)) detectedRegion = 'Europe';
+    else if (/\bJapan\b/i.test(nearbyContext)) detectedRegion = 'Japan';
+
+    frontCovers.push({
       artUrl: imgUrl,
-      altText
+      title: bestTitle,
+      source: detectedRegion === 'World' ? 'LaunchBox (Front)' : `LaunchBox (${detectedRegion} Front)`,
+      priority: detectedRegion === region ? 0 : detectedRegion === 'USA' ? 1 : 2
     });
   }
 
-  // Sort strictly by preferred region and cap at 2 front covers to prevent rate limiting
-  const regionPrefs = LAUNCHBOX_REGION_ORDER[region] || LAUNCHBOX_REGION_ORDER.USA;
-  frontCandidates.sort((a, b) => {
-    const rankA = regionPrefs.findIndex((r) => a.altText.toLowerCase().includes(r.toLowerCase()));
-    const rankB = regionPrefs.findIndex((r) => b.altText.toLowerCase().includes(r.toLowerCase()));
-    const scoreA = rankA === -1 ? 99 : rankA;
-    const scoreB = rankB === -1 ? 99 : rankB;
-    return scoreA - scoreB;
-  });
+  // Fallback check for <img> tags with alt="... Box - Front ..."
+  if (frontCovers.length === 0) {
+    const imgTagRegex =
+      /<img[^>]+src=["'](https:\/\/(?:images|gamesdb-images)\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["'][^>]*>/gi;
+    let tagMatch;
+    while ((tagMatch = imgTagRegex.exec(imagesHtml)) !== null) {
+      const tag = tagMatch[0];
+      const imgUrl = tagMatch[1];
+      if (/Box\s*-\s*Front/i.test(tag) && !/Box\s*-\s*(?:Back|3D|Spine)/i.test(tag) && !seen.has(imgUrl)) {
+        seen.add(imgUrl);
+        frontCovers.push({
+          artUrl: imgUrl,
+          title: bestTitle,
+          source: 'LaunchBox (Front)',
+          priority: 1
+        });
+      }
+    }
+  }
 
-  const results = frontCandidates.slice(0, 2).map((item) => ({
-    artUrl: item.artUrl,
-    title: bestMatch.matchedTitle,
-    source: 'LaunchBox (Front)'
+  frontCovers.sort((a, b) => a.priority - b.priority);
+
+  // Return at most 3 Front Box Art results to stay lightweight and rate-limit safe
+  const results = frontCovers.slice(0, 3).map(({ artUrl, title, source }) => ({
+    artUrl,
+    title,
+    source
   }));
 
-  // Long cache TTL (1 hour) so repeated views never hit LaunchBox rate limits
-  return jsonResponse({ results }, 200, 3600);
+  return jsonResponse({ results }, 200, 1800);
 }
 
 /**
- * 3. Hotlink-Safe Image Proxy (Restricted to whitelisted artwork CDNs)
+ * 3. Hotlink-Safe Image Proxy
  */
-async function handleProxyImage(rawUrl) {
+async function handleProxyImage(url) {
+  const rawTarget = (url.searchParams.get('url') || '').trim();
+  if (!rawTarget) return new Response('Missing url', { status: 400 });
+
   let parsed;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(rawTarget);
   } catch (e) {
-    return new Response('Invalid URL', { status: 400, headers: corsHeaders() });
+    return new Response('Invalid url', { status: 400 });
   }
 
   if (!ALLOWED_IMAGE_HOSTS.includes(parsed.hostname)) {
-    return new Response('Host not allowed', { status: 403, headers: corsHeaders() });
+    return new Response('Disallowed host', { status: 403 });
   }
 
-  const upstream = await fetch(parsed.toString(), {
+  const referer = parsed.hostname.includes('launchbox-app.com')
+    ? 'https://gamesdb.launchbox-app.com/'
+    : 'https://thegamesdb.net/';
+
+  const resp = await fetch(parsed.toString(), {
     headers: {
-      'User-Agent': UA,
-      'Referer': `${parsed.protocol}//${parsed.hostname}/`,
-      'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+      'User-Agent': BROWSER_HEADERS['User-Agent'],
+      Accept: 'image/avif,image/webp,image/png,image/jpeg,*/*',
+      Referer: referer
     }
   });
 
-  if (!upstream.ok) {
-    return new Response('Upstream image not found', { status: 404, headers: corsHeaders() });
+  if (!resp.ok) return new Response('Upstream error', { status: 502 });
+
+  const buf = await resp.arrayBuffer();
+  if (buf.byteLength < 2500) {
+    return new Response('Placeholder image filtered', { status: 404 });
   }
 
-  const contentType = upstream.headers.get('Content-Type') || 'image/png';
-  if (!contentType.startsWith('image/')) {
-    return new Response('Not an image', { status: 404, headers: corsHeaders() });
-  }
-
-  const bytes = await upstream.arrayBuffer();
-  if (bytes.byteLength < 1500) {
-    return new Response('Invalid placeholder image', { status: 404, headers: corsHeaders() });
-  }
-
-  return new Response(bytes, {
+  return new Response(buf, {
     status: 200,
-    headers: corsHeaders({
-      'Content-Type': contentType,
+    headers: {
+      'Content-Type': resp.headers.get('Content-Type') || 'image/jpeg',
+      'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'public, max-age=86400'
-    })
+    }
   });
 }
 
-export async function onRequest(context) {
-  const { request } = context;
-
-  if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: corsHeaders() });
-  }
-
-  const url = new URL(request.url);
-  const action = url.searchParams.get('action') || '';
+export async function onRequestGet(context) {
+  const url = new URL(context.request.url);
+  const action = (url.searchParams.get('action') || '').toLowerCase();
 
   try {
-    if (action === 'tgdb') {
-      const name = (url.searchParams.get('name') || '').trim();
-      const platform = (url.searchParams.get('platform') || '').trim();
-      if (!name) return jsonResponse({ results: [] });
-      return await handleTheGamesDb(name, platform);
-    }
-
-    if (action === 'launchbox') {
-      const name = (url.searchParams.get('name') || '').trim();
-      const platform = (url.searchParams.get('platform') || '').trim();
-      const region = (url.searchParams.get('region') || 'USA').trim();
-      if (!name) return jsonResponse({ results: [] });
-      return await handleLaunchBoxFrontBox(name, platform, region);
-    }
-
-    if (action === 'proxy_image') {
-      const targetUrl = url.searchParams.get('url') || '';
-      if (!targetUrl) return new Response('Missing url', { status: 400, headers: corsHeaders() });
-      return await handleProxyImage(targetUrl);
-    }
-
+    if (action === 'tgdb') return await handleTheGamesDb(url);
+    if (action === 'launchbox') return await handleLaunchBox(url);
+    if (action === 'proxy_image') return await handleProxyImage(url);
     return jsonResponse({ error: 'Unknown action' }, 400, 60);
   } catch (err) {
-    return jsonResponse({ results: [], error: err?.message || 'Scrape error' }, 200, 60);
+    return jsonResponse({ results: [], error: String(err?.message || err) }, 200, 60);
   }
 }
