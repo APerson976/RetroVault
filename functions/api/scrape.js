@@ -40,13 +40,13 @@ const BROWSER_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9'
 };
 
-function jsonResponse(payload, status = 200, cacheSeconds = 600) {
+function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': `public, max-age=${cacheSeconds}`
+      'Cache-Control': 'no-store, no-cache, must-revalidate'
     }
   });
 }
@@ -63,11 +63,7 @@ function normalizeTitle(str) {
 }
 
 function titleTokens(str) {
-  return normalizeTextTokens(normalizeTitle(str));
-}
-
-function normalizeTextTokens(norm) {
-  return norm.split(' ').filter(Boolean);
+  return normalizeTitle(str).split(' ').filter(Boolean);
 }
 
 function isTitleMatch(queryTitle, candidateTitle) {
@@ -166,21 +162,8 @@ async function handleTheGamesDb(name, platform) {
 }
 
 /**
- * 2. LaunchBox Games Database (Official Front Box Art ONLY — No Fanart)
+ * 2. LaunchBox Games Database (Official Front Box Art ONLY — Section-Sliced)
  */
-function isOfficialFrontBoxLabel(labelText) {
-  const clean = String(labelText || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!clean) return false;
-
-  // Reject all non-official / fanart / non-front categories
-  if (/Fanart|Reconstructed|Custom|Mockup|Box\s*-\s*(?:Back|3D|Spine)|Clear\s*Logo|Banner|Screenshot|Cart|Disc|Advertisement|Flyer|Manual|Arcade/i.test(clean)) {
-    return false;
-  }
-
-  // Must explicitly match LaunchBox's "Box - Front" category
-  return /\bBox\s*-\s*Front\b/i.test(clean);
-}
-
 async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
   const lbPlatform = LAUNCHBOX_PLATFORMS[platform] || '';
   const searchParams = new URLSearchParams({ title: name });
@@ -218,7 +201,7 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
 
   if (!bestSlug) return [];
 
-  // Fetch the dedicated /games/images/{id}-{slug} page where categorized media lives
+  // Fetch the dedicated /games/images/{id}-{slug} page where categorized sections live
   const imagesUrl = `https://gamesdb.launchbox-app.com/games/images/${bestSlug}`;
   const imagesResp = await fetch(imagesUrl, {
     headers: {
@@ -230,28 +213,42 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
   if (!imagesResp.ok) return [];
   const imagesHtml = await imagesResp.text();
 
+  // Slice strictly from the "Box - Front" section header until the next media category heading
+  const frontHeaderMatch = /<h[1-6][^>]*>\s*Box\s*-\s*Front\s*<\/h[1-6]>/i.exec(imagesHtml);
+  let targetHtml = '';
+
+  if (frontHeaderMatch) {
+    const afterFront = imagesHtml.slice(frontHeaderMatch.index + frontHeaderMatch[0].length);
+    const nextHeaderMatch = /<h[1-6][^>]*>\s*(?:Box\s*-|Fanart|Clear\s*Logo|Banner|Screenshot|Cart|Disc|Advertisement|Flyer|Manual|Arcade|Steam|Epic)/i.exec(afterFront);
+    targetHtml = nextHeaderMatch ? afterFront.slice(0, nextHeaderMatch.index) : afterFront.slice(0, 25000);
+  } else {
+    // Fallback if headings use non-h tags: locate "Box - Front" text boundary directly
+    const textHeaderMatch = />\s*Box\s*-\s*Front\s*</i.exec(imagesHtml);
+    if (textHeaderMatch) {
+      const afterFront = imagesHtml.slice(textHeaderMatch.index + textHeaderMatch[0].length);
+      const nextSectionMatch = />\s*(?:Box\s*-\s*(?:Back|3D|Spine)|Fanart|Clear\s*Logo|Banner|Screenshot|Cart|Disc|Advertisement|Flyer)\b/i.exec(afterFront);
+      targetHtml = nextSectionMatch ? afterFront.slice(0, nextSectionMatch.index) : afterFront.slice(0, 25000);
+    }
+  }
+
+  if (!targetHtml) return [];
+
   const candidates = [];
   const seenUrls = new Set();
 
-  // Match anchor blocks linking to images.launchbox-app.com and inspect both attributes and nearby caption
-  const itemRegex = /<a\b([^>]*href=["'](https:\/\/images\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["'][^>]*)>([\s\S]*?)<\/a>/gi;
-  while ((match = itemRegex.exec(imagesHtml)) !== null) {
-    const anchorAttrs = match[1];
-    const imgUrl = match[2];
-    const innerHtml = match[3];
-
-    // Inspect title/aria-label/data attributes on the anchor and inner img tag, plus nearby caption text
-    const afterSnippet = imagesHtml.slice(match.index + match[0].length, match.index + match[0].length + 280);
-    const captionMatch = afterSnippet.match(/<(?:p|span|div|small|h[1-6]|figcaption)\b[^>]*>([\s\S]*?)<\/(?:p|span|div|small|h[1-6]|figcaption)>/i);
-    const captionText = captionMatch ? captionMatch[1] : '';
-
-    const combinedLabel = `${anchorAttrs} ${innerHtml} ${captionText}`;
-    if (!isOfficialFrontBoxLabel(combinedLabel)) continue;
+  // Extract full-res image URLs exclusively inside the sliced Box - Front section
+  const urlRegex = /https:\/\/images\.launchbox-app\.com\/[a-zA-Z0-9/_-]+\.(?:jpg|jpeg|png|webp)/gi;
+  while ((match = urlRegex.exec(targetHtml)) !== null) {
+    const imgUrl = match[0];
     if (seenUrls.has(imgUrl)) continue;
     seenUrls.add(imgUrl);
 
+    // Check immediate surrounding text (within 250 chars) for region tags like (North America) or (Europe)
+    const contextSnippet = targetHtml.slice(Math.max(0, match.index - 120), match.index + imgUrl.length + 220).replace(/<[^>]+>/g, ' ');
+    if (/Fanart|Reconstructed|Custom|Mockup/i.test(contextSnippet)) continue;
+
     let regionLabel = 'Front';
-    const regionMatch = combinedLabel.replace(/<[^>]+>/g, ' ').match(/Box\s*-\s*Front\s*\(([^)]+)\)/i);
+    const regionMatch = contextSnippet.match(/\((North America|United States|Europe|United Kingdom|Japan|World|Australia|Germany|France|Spain|Italy|Brazil)\)/i);
     if (regionMatch) regionLabel = regionMatch[1].trim();
 
     candidates.push({
@@ -260,35 +257,6 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
       regionLabel,
       source: `LaunchBox (${regionLabel})`
     });
-  }
-
-  // Fallback: scan individual <img> tags strictly checking their own alt/title attributes
-  if (candidates.length === 0) {
-    const imgTagRegex = /<img\b[^>]+>/gi;
-    while ((match = imgTagRegex.exec(imagesHtml)) !== null) {
-      const tag = match[0];
-      const altTitleMatch = tag.match(/\b(?:alt|title|data-title|data-type)=["']([^"']+)["']/gi);
-      const attrText = altTitleMatch ? altTitleMatch.join(' ') : '';
-      if (!isOfficialFrontBoxLabel(attrText)) continue;
-
-      const srcMatch = tag.match(/\b(?:data-src|src)=["'](https:\/\/images\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["']/i);
-      if (!srcMatch) continue;
-
-      const imgUrl = srcMatch[1];
-      if (seenUrls.has(imgUrl)) continue;
-      seenUrls.add(imgUrl);
-
-      let regionLabel = 'Front';
-      const regionMatch = attrText.match(/Box\s*-\s*Front\s*\(([^)]+)\)/i);
-      if (regionMatch) regionLabel = regionMatch[1].trim();
-
-      candidates.push({
-        artUrl: imgUrl,
-        title: bestTitle,
-        regionLabel,
-        source: `LaunchBox (${regionLabel})`
-      });
-    }
   }
 
   // Sort by user's preferred region and return up to 3 Official Front Box Art covers
@@ -374,21 +342,21 @@ export async function onRequestGet(context) {
     const region = (url.searchParams.get('region') || 'USA').trim();
 
     if (!name) {
-      return jsonResponse({ results: [], error: 'Missing game name' }, 400, 60);
+      return jsonResponse({ results: [], error: 'Missing game name' }, 400);
     }
 
     if (action === 'tgdb') {
       const results = await handleTheGamesDb(name, platform);
-      return jsonResponse({ results }, 200, 600);
+      return jsonResponse({ results }, 200);
     }
 
     if (action === 'launchbox') {
       const results = await handleLaunchBox(name, platform, region);
-      return jsonResponse({ results }, 200, 600);
+      return jsonResponse({ results }, 200);
     }
 
-    return jsonResponse({ results: [], error: 'Unknown action' }, 400, 60);
+    return jsonResponse({ results: [], error: 'Unknown action' }, 400);
   } catch (err) {
-    return jsonResponse({ results: [], error: String(err?.message || err) }, 500, 30);
+    return jsonResponse({ results: [], error: String(err?.message || err) }, 500);
   }
 }
