@@ -422,9 +422,23 @@
 
       let library = [], activeFilter = 'ALL', activeSort = loadSavedPref(SORT_PREF_KEY, VALID_SORTS, 'az'), targetArtGameId = null, activeGame = null;
       let feedbackTimer = null, fpsRafId = null, fpsFrames = 0, fpsLastTime = 0, bootWatchdogTimer = null, canvasPollTimer = null, activeRomBlobUrl = null, lastBootStage = 'Initializing...';
-      let ejsEngineAlreadyLoaded = false, artProbeGeneration = 0, chooseArtGeneration = 0;
+      let ejsEngineAlreadyLoaded = false, artProbeGeneration = 0, chooseArtGeneration = 0, activeLaunchId = 0, enginePollTimer = null;
       const libraryMap = new Map();
       let offlineCoreUrls = Object.create(null), offlineCoreBytes = Object.create(null), offlineCoreTexts = Object.create(null);
+
+      // Track WebAudio contexts created during emulation so stopping/restarting cleans them up
+      const trackedAudioContexts = new Set();
+      const NativeAudioContext = window.AudioContext || window.webkitAudioContext;
+      if (NativeAudioContext) {
+        const WrappedAudioContext = function(...args) {
+          const ctx = new NativeAudioContext(...args);
+          trackedAudioContexts.add(ctx);
+          return ctx;
+        };
+        WrappedAudioContext.prototype = NativeAudioContext.prototype;
+        window.AudioContext = WrappedAudioContext;
+        if (window.webkitAudioContext) window.webkitAudioContext = WrappedAudioContext;
+      }
 
       let activeProbeCount = 0;
       const probeQueue = [];
@@ -1650,8 +1664,8 @@
         return false;
       }
 
-      function instantiateEjsNow() {
-        if (window.EJS_emulator) return;
+      function instantiateEjsNow(launchId) {
+        if (launchId !== activeLaunchId || !activeGame || window.EJS_emulator) return;
         if (typeof window.EmulatorJS === 'function') {
           setBootStatus('Starting EmulatorJS instance...');
           window.EJS_emulator = new window.EmulatorJS(window.EJS_player, {
@@ -1670,6 +1684,8 @@
 
       function launchGame(game) {
         stopAllEmulators();
+        activeLaunchId++;
+        const launchId = activeLaunchId;
         activeGame = game;
         $('playingTitle').textContent = game.title;
         emulatorOverlay.classList.add('active');
@@ -1761,22 +1777,47 @@
         window.EJS_gameUrl = activeRomBlobUrl;
         window.EJS_pathtodata = isFullyOffline ? './' : cdnBase;
         window.EJS_paths = pathsObj;
-        window.EJS_startOnLoaded = true;
+        // Prevent loader.js from auto-spawning a duplicate instance alongside instantiateEjsNow()
+        window.EJS_startOnLoaded = false;
         window.EJS_threads = canThread;
         window.EJS_defaultOptions = getPerfDefaultOptions();
         window.EJS_onGameStart = function() {
+          if (launchId !== activeLaunchId) return;
           clearTimeout(bootWatchdogTimer);
           clearInterval(canvasPollTimer);
           hideBootStatus();
           startFpsMeter();
         };
 
-        if (ejsEngineAlreadyLoaded && typeof window.EmulatorJS === 'function') {
-          try {
-            instantiateEjsNow();
-          } catch (err) {
-            setBootStatus(`EmulatorJS Init Error: ${err.message || err}`, true);
+        const waitAndInstantiate = () => {
+          clearInterval(enginePollTimer);
+          if (launchId !== activeLaunchId || !activeGame) return;
+          if (typeof window.EmulatorJS === 'function') {
+            try {
+              instantiateEjsNow(launchId);
+            } catch (err) {
+              setBootStatus(`EmulatorJS Init Error: ${err.message || err}`, true);
+            }
+            return;
           }
+          enginePollTimer = setInterval(() => {
+            if (launchId !== activeLaunchId || !activeGame) {
+              clearInterval(enginePollTimer);
+              return;
+            }
+            if (typeof window.EmulatorJS === 'function') {
+              clearInterval(enginePollTimer);
+              try {
+                instantiateEjsNow(launchId);
+              } catch (err) {
+                setBootStatus(`EmulatorJS Init Error: ${err.message || err}`, true);
+              }
+            }
+          }, 50);
+        };
+
+        if (ejsEngineAlreadyLoaded && typeof window.EmulatorJS === 'function') {
+          waitAndInstantiate();
         } else {
           const oldScript = document.getElementById('rv-ejs-engine-script');
           if (oldScript) oldScript.remove();
@@ -1784,19 +1825,13 @@
           engineScript.id = 'rv-ejs-engine-script';
           engineScript.src = hasOfflineEngine ? offlineCoreUrls['emulator.min.js'] : `${cdnBase}loader.js`;
           engineScript.onload = () => {
+            if (launchId !== activeLaunchId) return;
             ejsEngineAlreadyLoaded = true;
             setBootStatus('EmulatorJS engine loaded, starting core...');
-            setTimeout(() => {
-              if (activeGame && !window.EJS_emulator && typeof window.EmulatorJS === 'function') {
-                try {
-                  instantiateEjsNow();
-                } catch (err) {
-                  setBootStatus(`EmulatorJS Init Error: ${err.message || err}`, true);
-                }
-              }
-            }, 150);
+            waitAndInstantiate();
           };
           engineScript.onerror = () => {
+            if (launchId !== activeLaunchId) return;
             clearTimeout(bootWatchdogTimer);
             setBootStatus('Failed to load EmulatorJS script. If offline, ensure emulator.min.js is cached in Settings.', true);
           };
@@ -1804,6 +1839,10 @@
         }
 
         canvasPollTimer = setInterval(() => {
+          if (launchId !== activeLaunchId) {
+            clearInterval(canvasPollTimer);
+            return;
+          }
           const c = ejsHost.querySelector('canvas');
           if (c && c.width > 0 && c.height > 0) {
             clearInterval(canvasPollTimer);
@@ -1814,7 +1853,7 @@
         }, 400);
 
         bootWatchdogTimer = setTimeout(() => {
-          if (bootConsole && bootConsole.style.display !== 'none') {
+          if (launchId === activeLaunchId && bootConsole && bootConsole.style.display !== 'none') {
             setBootStatus(
               `Stalled at stage: "${lastBootStage}". Check console or ensure emulator.min.js, extract7z.js, and ${stdKey} are cached.`,
               true
@@ -1824,13 +1863,17 @@
       }
 
       function stopAllEmulators() {
+        activeLaunchId++;
         activeGame = null;
+        window.EJS_startOnLoaded = false;
         clearTimeout(bootWatchdogTimer);
         clearInterval(canvasPollTimer);
+        clearInterval(enginePollTimer);
         removeDirectEjsHooks();
         try {
-          if (window.EJS_emulator && typeof window.EJS_emulator.exit === 'function') {
-            window.EJS_emulator.exit();
+          if (window.EJS_emulator) {
+            if (typeof window.EJS_emulator.pause === 'function') window.EJS_emulator.pause();
+            if (typeof window.EJS_emulator.exit === 'function') window.EJS_emulator.exit();
           }
         } catch (e) {}
         try {
@@ -1838,6 +1881,13 @@
         } catch (e) {
           window.EJS_emulator = undefined;
         }
+        // Close any leftover WebAudio contexts so background title/demo audio cannot persist
+        for (const ctx of trackedAudioContexts) {
+          try {
+            if (ctx && ctx.state !== 'closed') ctx.close();
+          } catch (e) {}
+        }
+        trackedAudioContexts.clear();
         if (activeRomBlobUrl) {
           URL.revokeObjectURL(activeRomBlobUrl);
           activeRomBlobUrl = null;
