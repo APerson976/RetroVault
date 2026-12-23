@@ -1,443 +1,1047 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RetroVault — Multi-System Emulator & ROM Library</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
-  <script src="games-db.js"></script>
-  <script src="scrapers.js"></script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>RetroVault</title>
+<link rel="stylesheet" href="styles.css">
+<style id="rv-ejs-fallback-css">
+  #ejs-host, #game {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+  }
+  #game.rv-no-ejs-css {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  #game.rv-no-ejs-css canvas {
+    max-width: 100%;
+    max-height: calc(100% - 44px);
+    width: auto !important;
+    height: 100% !important;
+    object-fit: contain;
+    image-rendering: pixelated;
+  }
+  #game.rv-no-ejs-css svg {
+    width: 18px !important;
+    height: 18px !important;
+    max-width: 18px !important;
+    max-height: 18px !important;
+    fill: currentColor;
+  }
+  #game.rv-no-ejs-css button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    margin: 2px;
+    font-size: 12px;
+    background: #1e293b;
+    color: #f8fafc;
+    border: 1px solid #334155;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .art-choice-card {
+    background: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, transform 0.12s ease;
+  }
+  .art-choice-card:hover {
+    border-color: #3b82f6;
+    transform: translateY(-2px);
+  }
+  .art-choice-thumb {
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    background: #020617;
+    border-radius: 6px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .art-choice-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .art-choice-source {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #60a5fa;
+  }
+  .art-choice-name {
+    font-size: 11px;
+    color: #cbd5e1;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+</style>
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Left Sidebar -->
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-logo" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-            <rect x="2" y="6" width="20" height="12" rx="3" />
-            <path d="M6 12h4M8 10v4" />
-            <circle cx="15.5" cy="11" r="1" fill="currentColor" />
-            <circle cx="18" cy="13" r="1" fill="currentColor" />
-          </svg>
-        </div>
-        <span class="brand-name">RetroVault</span>
-        <span class="brand-tag">v2.1</span>
-      </div>
-
-      <label class="btn btn-primary btn-block" for="romFileInput">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="17 8 12 3 7 8" />
-          <line x1="12" y1="3" x2="12" y2="15" />
+  <input type="file" id="romInput" multiple accept=".nes,.fds,.unf,.unif,.sfc,.smc,.fig,.swc,.gba,.gb,.gbc,.md,.gen,.bin,.smd" hidden />
+  <input type="file" id="artInput" accept="image/*" hidden />
+  <input type="file" id="coreInput" multiple accept=".data,.js,.wasm,.json,.css" hidden />
+  <input type="file" id="vaultImportInput" accept=".json,.retrovault" hidden />
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title">
+        <svg class="brand-logo-img" viewBox="0 0 220 100" aria-label="RetroVault Logo">
+          <rect x="0" y="0" width="220" height="100" rx="12" fill="#e91358" />
+          <path d="M14 8 H90 A6 6 0 0 1 96 14 V38 A6 6 0 0 0 102 44 H206 A6 6 0 0 1 212 50 V86 A6 6 0 0 1 206 92 H14 A6 6 0 0 1 8 86 V14 A6 6 0 0 1 14 8 Z" fill="#dfc48d" />
+          <rect x="33" y="42" width="12" height="36" rx="2" fill="#000" />
+          <rect x="21" y="54" width="36" height="12" rx="2" fill="#000" />
+          <rect x="78" y="62" width="64" height="22" rx="11" fill="#e91358" />
+          <rect x="91" y="70" width="14" height="6" rx="3" fill="#000" />
+          <rect x="115" y="70" width="14" height="6" rx="3" fill="#000" />
+          <circle cx="164" cy="73" r="10" fill="#000" />
+          <circle cx="192" cy="73" r="10" fill="#000" />
         </svg>
-        Select ROM Files
-      </label>
-      <input
-        id="romFileInput"
-        type="file"
-        multiple
-        accept=".nes,.sfc,.smc,.gb,.gbc,.gba,.md,.gen,.bin,.smd,.zip"
-        hidden
-      />
-
-      <button id="cacheCoresBtn" class="btn btn-secondary btn-block" type="button">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="2" y="3" width="20" height="14" rx="2" />
-          <line x1="8" y1="21" x2="16" y2="21" />
-          <line x1="12" y1="17" x2="12" y2="21" />
-        </svg>
-        Cache Offline Cores
-        <span id="offlineStatusBadge" class="badge">Check</span>
-      </button>
-
-      <button id="settingsBtn" class="btn btn-ghost btn-block" type="button" style="justify-content:flex-start;">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </svg>
-        Settings
-      </button>
-
-      <div class="sidebar-group">
-        <div class="sidebar-label">Speed &amp; Frame Tuning</div>
-        <select id="perfProfileSelect" class="select-control" aria-label="Emulator Speed Profile">
-          <option value="stock" selected>Stock EmulatorJS (Rewind Off)</option>
-          <option value="balanced">Balanced (60fps + 1.5x/2x Turbo)</option>
-          <option value="turbo">Ultra Fast (3x/4x Turbo + Rewind)</option>
-        </select>
-      </div>
-
-      <div class="sidebar-group">
-        <div class="sidebar-label">Systems</div>
-        <nav id="systemNav" class="system-nav">
-          <button class="nav-item active" data-system="all" type="button">
-            <span>All Games</span>
-            <span class="count" id="count-all">0</span>
-          </button>
-          <button class="nav-item" data-system="favorites" type="button">
-            <span>★ Favorites</span>
-            <span class="count" id="count-favorites">0</span>
-          </button>
-        </nav>
-      </div>
-
-      <div class="sidebar-footer">
-        <p class="hint">
-          Supports <code>.nes</code>, <code>.sfc</code>, <code>.smc</code>, <code>.gb</code>, <code>.gbc</code>, <code>.gba</code>, <code>.md</code>, <code>.gen</code>, and <code>.zip</code>.
-        </p>
-        <p class="hint" style="margin-top:6px;">
-          ROMs &amp; saves persist locally in IndexedDB.
-        </p>
-      </div>
-    </aside>
-
-    <!-- Main Library Area -->
-    <main class="main-content">
-      <header class="topbar">
-        <div class="topbar-left">
-          <h1 class="page-title">Library: <span id="activeSystemLabel">All Games</span></h1>
-          <span class="library-stats" id="libraryStats">(0 ROMs)</span>
-        </div>
-
-        <div class="topbar-right">
-          <div class="search-box">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="11" cy="11" r="8" />
-              <line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
-            <input id="searchInput" type="search" placeholder="Search games..." autocomplete="off" />
-          </div>
-
-          <div class="sort-wrap">
-            <span class="sort-label">Sort by:</span>
-            <select id="sortSelect" class="select-control select-sm" aria-label="Sort games">
-              <option value="title-asc">Title (A-Z)</option>
-              <option value="title-desc">Title (Z-A)</option>
-              <option value="system">System</option>
-              <option value="recent">Recently Added</option>
-            </select>
-          </div>
-
-          <button id="exportVaultBtn" class="btn btn-secondary btn-sm" type="button" title="Export full ROM library & save states">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7 10 12 15 17 10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            Export Vault
-          </button>
-
-          <label class="btn btn-secondary btn-sm" for="importVaultInput" title="Restore exported .retrovault backup">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="17 8 12 3 7 8" />
-              <line x1="12" y1="3" x2="12" y2="15" />
-            </svg>
-            Import Vault
-          </label>
-          <input id="importVaultInput" type="file" accept=".retrovault,.json" hidden />
-
-          <button id="clearLibraryBtn" class="btn btn-danger-ghost btn-sm" type="button" title="Clear saved ROMs">
-            Clear
-          </button>
-        </div>
-      </header>
-
-      <!-- Drop Zone / Empty State -->
-      <section id="emptyState" class="empty-state">
-        <div class="drop-card" id="dropZone">
-          <div class="drop-icon">
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <rect x="2" y="6" width="20" height="12" rx="3" />
-              <path d="M6 12h4M8 10v4" />
-              <circle cx="15.5" cy="11" r="1" fill="currentColor" />
-              <circle cx="18" cy="13" r="1" fill="currentColor" />
-            </svg>
-          </div>
-          <h2>Drop ROMs or .zip archives here</h2>
-          <p>
-            RetroVault automatically identifies NES, SNES, Game Boy, GBC, GBA, and Sega Genesis titles,
-            matches regional box art from Libretro, TheGamesDB, and LaunchBox (Front Box Art), and stores your library locally in your browser.
-          </p>
-          <div class="drop-actions">
-            <label class="btn btn-primary" for="romFileInput">Choose ROM Files</label>
-            <label class="btn btn-secondary" for="importVaultInput">Import .retrovault Backup</label>
-          </div>
-        </div>
-      </section>
-
-      <!-- Game Grid -->
-      <section id="gameGrid" class="game-grid" aria-live="polite"></section>
-    </main>
-  </div>
-
-  <!-- Emulator Modal Overlay -->
-  <div id="emulatorModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalGameTitle">
-    <div class="emulator-window">
-      <div class="emulator-header">
-        <div class="emulator-title-group">
-          <span id="modalSystemBadge" class="system-pill">SNES</span>
-          <h2 id="modalGameTitle">Game Title</h2>
-        </div>
-        <div class="emulator-controls">
-          <button id="toggleFavoriteModalBtn" class="btn btn-secondary btn-sm" type="button">★ Favorite</button>
-          <button id="closeEmulatorBtn" class="btn btn-danger btn-sm" type="button">Close</button>
-        </div>
-      </div>
-      <div id="emulatorStage" class="emulator-stage">
-        <div id="game"></div>
+        RetroVault
+        <span class="version-badge">V2.1</span>
       </div>
     </div>
-  </div>
-
-  <!-- Choose Box Art Modal -->
-  <div id="chooseArtModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chooseArtTitle">
-    <div class="art-picker-window">
-      <div class="emulator-header">
-        <div>
-          <h2 id="chooseArtTitle">Choose Cover Art</h2>
-          <p id="chooseArtSubtitle" class="modal-sub">Searching verified database covers…</p>
-        </div>
-        <div style="display:flex;gap:8px;align-items:center;">
-          <label class="btn btn-secondary btn-sm" for="customArtFileInput">Upload Custom File</label>
-          <input id="customArtFileInput" type="file" accept="image/*" hidden />
-          <button id="closeChooseArtBtn" class="btn btn-secondary btn-sm" type="button">Close</button>
-        </div>
-      </div>
-      <div id="chooseArtGrid" class="art-picker-grid"></div>
+    <div class="section">
+      <button type="button" class="btn btn-primary" id="scanBtn">Select ROM Files</button>
+      <button type="button" class="btn" id="coreBtn">
+        <span class="btn-left"><svg class="btn-icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /></svg>Cache Offline Cores</span>
+        <span class="count-pill" id="coreStatusPill">0 Cached</span>
+      </button>
+      <button type="button" class="btn" id="settingsBtn">
+        <span class="btn-left"><svg class="btn-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>Settings</span>
+      </button>
     </div>
-  </div>
-
-  <!-- Settings Modal -->
-  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-    <div class="settings-window">
-      <div class="emulator-header">
-        <div>
-          <h2 id="settingsTitle">Artwork &amp; Metadata Scraper Settings</h2>
-          <p class="modal-sub">Libretro, TheGamesDB, and LaunchBox (Front Box Art) work automatically with zero API keys required.</p>
-        </div>
-        <button id="closeSettingsBtn" class="btn btn-secondary btn-sm" type="button">Close</button>
+    <div class="section">
+      <label class="section-label" for="perfSelect">Speed &amp; Frame Tuning</label>
+      <select id="perfSelect">
+        <option value="stock" selected>Stock EmulatorJS (Rewind Off)</option>
+        <option value="single">Force Single-Thread (Rewind Off)</option>
+        <option value="auto1">Auto Frameskip (Max 1)</option>
+        <option value="chromebook">Chromebook Boost (Skip 1)</option>
+      </select>
+    </div>
+    <div class="section">
+      <span class="section-label">Systems</span>
+      <div class="system-list" id="systemList">
+        <div class="nav-item active" data-sys="ALL"><span>All Games</span><span class="count-pill">0</span></div>
+        <div class="nav-item" data-sys="FAV"><span class="fav-nav-label"><span class="fav-star-inline">&#9733;</span>Favorites</span><span class="count-pill">0</span></div>
       </div>
-
-      <div class="settings-body">
-        <div class="settings-section">
-          <h3>Preferred Cover Region</h3>
-          <p class="settings-desc">Prioritizes box art matching your preferred region before falling back to other regions.</p>
-          <select id="preferredRegionSelect" class="select-control" style="max-width:260px;">
-            <option value="USA">USA (North America)</option>
-            <option value="Europe">Europe (PAL)</option>
-            <option value="Japan">Japan (NTSC-J)</option>
-            <option value="World">World / International</option>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="breadcrumb"><span>Library:</span><strong id="folderLabel">No ROMs loaded</strong><span id="romCountLabel">(0 ROMs)</span></div>
+      <div class="topbar-actions">
+        <span class="vault-feedback" id="vaultFeedback"></span>
+        <div class="sort-control">
+          <label for="sortSelect">Sort by:</label>
+          <select id="sortSelect" class="sort-select">
+            <option value="az" selected>Title (A–Z)</option>
+            <option value="za">Title (Z–A)</option>
+            <option value="favorites">Favorites First</option>
+            <option value="release_asc">Release Date (Oldest–Newest)</option>
+            <option value="release_desc">Release Date (Newest–Oldest)</option>
+            <option value="system">System</option>
+            <option value="recent">Recently Added</option>
           </select>
         </div>
-
-        <div class="settings-section">
-          <div class="settings-row-head">
-            <label class="checkbox-label">
-              <input type="checkbox" id="enableTheGamesDbChk" checked />
-              <span>Enable TheGamesDB Scraper (Keyless Built-In + Optional API Key)</span>
-            </label>
-          </div>
-          <p class="settings-desc">
-            Automatically fetches front &amp; back covers from TheGamesDB with zero configuration. Optionally add a free API key from <a href="https://thegamesdb.net/" target="_blank" rel="noopener noreferrer">thegamesdb.net</a> for higher limits.
-          </p>
-          <input type="text" id="tgdbApiKeyInput" class="text-input" placeholder="Optional: TheGamesDB Public API Key (leave blank for keyless mode)" autocomplete="off" />
+        <button type="button" class="btn btn-topbar" id="exportVaultBtn"><svg class="btn-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></svg>Export Vault</button>
+        <button type="button" class="btn btn-topbar" id="importVaultBtn"><svg class="btn-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>Import Vault</button>
+      </div>
+    </header>
+    <div class="content">
+      <div class="empty-state" id="emptyState">
+        <h2>Load Your ROMs</h2>
+        <p>Click <strong>Select ROM Files</strong> to import your games, or click <strong>Import Vault</strong> in the top right to restore a saved <code>.retrovault</code> file.</p>
+        <div class="supported-pills">
+          <span class="sys-pill">NES (.nes)</span><span class="sys-pill">SNES (.sfc / .smc)</span><span class="sys-pill">GBA (.gba)</span><span class="sys-pill">GB (.gb)</span><span class="sys-pill">GBC (.gbc)</span><span class="sys-pill">Genesis (.md / .gen)</span>
         </div>
+      </div>
+      <div class="grid" id="gameGrid"></div>
+    </div>
+  </main>
 
-        <div class="settings-section">
-          <div class="settings-row-head">
-            <label class="checkbox-label">
-              <input type="checkbox" id="enableLaunchBoxChk" checked />
-              <span>Enable LaunchBox Games Database (Front Box Art Only)</span>
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal-box" style="max-height: 88vh; overflow-y: auto;">
+      <div class="modal-header"><h3>RetroVault Settings</h3><button type="button" class="emu-close" id="closeSettingsModalBtn">Close</button></div>
+
+      <div class="settings-group" style="display:block; margin-bottom:16px; padding:12px; background:rgba(15,23,42,0.65); border:1px solid #334155; border-radius:8px;">
+        <span class="section-label" style="display:block; margin-bottom:8px; color:#60a5fa; font-weight:700;">Preferred Region &amp; Artwork Scrapers</span>
+        <div style="display:flex; flex-direction:column; gap:10px;">
+          <label style="display:flex; flex-direction:column; gap:4px; font-size:12px;">
+            <span>Preferred Box-Art &amp; Title Region</span>
+            <select id="preferredRegionSelect" class="sort-select" style="width:100%;">
+              <option value="USA">USA (NTSC-U)</option>
+              <option value="Europe">Europe (PAL)</option>
+              <option value="Japan">Japan (NTSC-J)</option>
+              <option value="World">World</option>
+            </select>
+          </label>
+
+          <div style="display:flex; flex-direction:column; gap:6px; padding-top:2px;">
+            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
+              <input type="checkbox" id="enableTheGamesDbChk" checked />
+              <span>Enable TheGamesDB Scraper (Works Keyless; API Key Optional)</span>
             </label>
+            <input type="text" id="tgdbApiKeyInput" placeholder="TheGamesDB Public API Key (optional)" style="padding:6px 8px; font-size:12px; border-radius:6px; border:1px solid #334155; background:#0f172a; color:#f8fafc;" />
           </div>
-          <p class="settings-desc">
-            Fetches strictly <strong>Box - Front</strong> artwork from LaunchBox Games Database using rate-limit-safe queued requests with zero API keys required.
-          </p>
+
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-top:2px;">
+            <span style="font-size:11px; color:#94a3b8;">Libretro Boxarts, Title Screens, Snaps &amp; TheGamesDB work automatically without keys.</span>
+            <button type="button" class="btn" id="rescrapeAllBtn" style="width:auto; padding:5px 10px; font-size:12px; white-space:nowrap;">Re-Scrape Library</button>
+          </div>
         </div>
       </div>
 
-      <div class="settings-footer">
-        <button id="rescrapeLibraryBtn" class="btn btn-secondary" type="button">Re-Scrape Library</button>
-        <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings</button>
+      <div class="settings-group">
+        <span class="section-label">Theme</span>
+        <div class="theme-grid" id="themeGrid">
+          <button type="button" class="theme-chip active" data-theme-val="default"><span class="theme-dot" style="background:#2563eb;"></span>Vault Dark</button>
+          <button type="button" class="theme-chip" data-theme-val="midnight"><span class="theme-dot" style="background:#0284c7;"></span>Midnight</button>
+          <button type="button" class="theme-chip" data-theme-val="crimson"><span class="theme-dot" style="background:#e11d48;"></span>Crimson</button>
+          <button type="button" class="theme-chip" data-theme-val="emerald"><span class="theme-dot" style="background:#059669;"></span>Emerald</button>
+          <button type="button" class="theme-chip" data-theme-val="purple"><span class="theme-dot" style="background:#7c3aed;"></span>SNES Purple</button>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <span class="section-label">Manage Cached EmulatorJS Cores</span>
+        <p class="helper-text">For full offline play, cache all 4 recommended files: <code>emulator.min.js</code>, <code>emulator.min.css</code>, <code>extract7z.js</code>, and your system <code>*-wasm.data</code> cores (or leave empty to stream from CDN).</p>
+        <div class="core-list" id="coreStatusList"></div>
+      </div>
+      <div class="settings-actions">
+        <button type="button" class="btn btn-danger" id="clearAllCoresBtn" style="width:auto;padding:6px 12px;font-size:12px;">Remove All Cached Cores</button>
+        <button type="button" class="btn btn-danger" id="clearLibBtn" style="width:auto;padding:6px 12px;font-size:12px;">Clear Saved Library</button>
       </div>
     </div>
   </div>
 
-  <!-- Toast Container -->
-  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+  <div class="modal-backdrop" id="chooseArtModal">
+    <div class="modal-box" style="max-width: 680px; width: 94%; max-height: 88vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <div>
+          <h3 id="chooseArtModalTitle" style="margin:0;">Choose Art</h3>
+          <span id="chooseArtStatus" style="font-size:12px; color:#94a3b8;">Searching all databases...</span>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button type="button" class="btn" id="uploadCustomArtFromModalBtn" style="width:auto; padding:5px 10px; font-size:12px;">Upload Custom File</button>
+          <button type="button" class="emu-close" id="closeChooseArtModalBtn">Close</button>
+        </div>
+      </div>
+      <div id="chooseArtGrid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(135px, 1fr)); gap:10px; overflow-y:auto; padding:8px 2px; min-height:160px;"></div>
+    </div>
+  </div>
 
-  <!-- JSZip for .zip ROM inspection -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-
+  <div class="modal-backdrop" id="confirmModal">
+    <div class="modal-box" style="max-width: 400px;">
+      <div class="modal-header"><h3>Confirm Action</h3><button type="button" class="emu-close" id="confirmCancelX">Close</button></div>
+      <p class="dialog-msg" id="confirmMessage"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn" id="confirmCancelBtn" style="width: auto; padding: 6px 12px; font-size: 12px;">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmOkBtn" style="width: auto; padding: 6px 12px; font-size: 12px; background: #dc2626; border-color: #dc2626; color: #fff;">Confirm</button>
+      </div>
+    </div>
+  </div>
+  <div class="emulator-overlay" id="emulatorOverlay">
+    <div class="emu-bar">
+      <div class="emu-title">
+        <span id="playingTitle">Game Title</span>
+        <span class="engine-pill" id="engineBadge">EmulatorJS</span>
+        <span class="fps-pill" id="fpsCounter">-- FPS</span>
+      </div>
+      <div class="emu-bar-controls"><button type="button" class="emu-close" id="stopEmuBtn">Stop &amp; Return to Library</button></div>
+    </div>
+    <div class="emu-stage" id="emuStage">
+      <div class="boot-console" id="bootConsole"><div class="boot-status" id="bootStatusText">Initializing EmulatorJS...</div></div>
+      <div id="ejs-host" style="width:100%;height:100%;"></div>
+    </div>
+  </div>
+  <script src="games-db.js"></script>
+  <script src="scrapers.js"></script>
   <script>
     (() => {
-      'use strict';
-
-      // ---------- System Definitions ----------
-      const SYSTEMS = {
-        NES: {
-          id: 'NES',
-          name: 'NES',
-          fullName: 'Nintendo Entertainment System',
-          core: 'nes',
-          exts: ['nes'],
-          repo: 'Nintendo_-_Nintendo_Entertainment_System'
-        },
-        SNES: {
-          id: 'SNES',
-          name: 'SNES',
-          fullName: 'Super Nintendo',
-          core: 'snes',
-          exts: ['sfc', 'smc'],
-          repo: 'Nintendo_-_Super_Nintendo_Entertainment_System'
-        },
-        GB: {
-          id: 'GB',
-          name: 'Game Boy',
-          fullName: 'Nintendo Game Boy',
-          core: 'gb',
-          exts: ['gb'],
-          repo: 'Nintendo_-_Game_Boy'
-        },
-        GBC: {
-          id: 'GBC',
-          name: 'Game Boy Color',
-          fullName: 'Nintendo Game Boy Color',
-          core: 'gbc',
-          exts: ['gbc'],
-          repo: 'Nintendo_-_Game_Boy_Color'
-        },
-        GBA: {
-          id: 'GBA',
-          name: 'GBA',
-          fullName: 'Nintendo Game Boy Advance',
-          core: 'gba',
-          exts: ['gba'],
-          repo: 'Nintendo_-_Game_Boy_Advance'
-        },
-        Genesis: {
-          id: 'Genesis',
-          name: 'Genesis',
-          fullName: 'Sega Genesis / Mega Drive',
-          core: 'segaMD',
-          exts: ['md', 'gen', 'smd'],
-          repo: 'Sega_-_Mega_Drive_-_Genesis'
-        }
+      const DB_DATA = window.RETROVAULT_DB || {};
+      const BUILTIN_RELEASE_YEAR_MAP = {
+        'mario bros': 1983, 'super mario bros': 1985, 'the legend of zelda': 1986, 'legend of zelda the': 1986,
+        'metroid': 1986, 'castlevania': 1986, 'zelda ii the adventure of link': 1987, 'contra': 1987,
+        'mike tysons punchout': 1987, 'punchout': 1987, 'final fantasy': 1987, 'mega man': 1987,
+        'super mario bros 2': 1988, 'super mario bros 3': 1988, 'mega man 2': 1988,
+        'castlevania ii simons quest': 1988, 'castlevania 2 simons quest': 1988,
+        'ducktales': 1989, 'castlevania iii draculas curse': 1989, 'castlevania 3 draculas curse': 1989,
+        'tetris': 1989, 'dr mario': 1990, 'mega man 3': 1990, 'battletoads': 1991,
+        'mega man 4': 1991, 'mega man 5': 1992, 'mega man 6': 1993, 'ducktales 2': 1993,
+        'super mario land': 1989, 'mega man dr wilys revenge': 1991, 'metroid ii return of samus': 1991,
+        'kirbys dream land': 1992, 'super mario land 2 6 golden coins': 1992,
+        'wario land': 1994, 'wario land super mario land 3': 1994, 'kirbys dream land 2': 1995,
+        'pokemon red version': 1996, 'pokemon blue version': 1996,
+        'pokemon yellow version special pikachu edition': 1998, 'wario land ii': 1998, 'wario land 2': 1998,
+        'the legend of zelda links awakening dx': 1998, 'legend of zelda the links awakening dx': 1998,
+        'pokemon gold version': 1999, 'pokemon silver version': 1999, 'super mario bros deluxe': 1999,
+        'pokemon crystal version': 2000, 'wario land 3': 2000, 'wario land iii': 2000,
+        'mega man xtreme': 2000, 'mega man xtreme 2': 2001,
+        'the legend of zelda oracle of ages': 2001, 'legend of zelda the oracle of ages': 2001,
+        'the legend of zelda oracle of seasons': 2001, 'legend of zelda the oracle of seasons': 2001,
+        'super mario world': 1990, 'fzero': 1990, 'final fantasy iii': 1990, 'super castlevania iv': 1991,
+        'the legend of zelda a link to the past': 1991, 'legend of zelda the a link to the past': 1991,
+        'final fantasy iv': 1991, 'final fantasy ii': 1991, 'super mario kart': 1992, 'final fantasy v': 1992,
+        'contra iii the alien wars': 1992, 'star fox': 1993, 'super mario allstars': 1993,
+        'the legend of zelda links awakening': 1993, 'legend of zelda the links awakening': 1993,
+        'mega man x': 1993, 'mega man 7': 1993, 'super punchout': 1993, 'super metroid': 1994,
+        'donkey kong country': 1994, 'earthbound': 1994, 'final fantasy vi': 1994, 'mega man x2': 1994,
+        'kirbys dream course': 1994, 'super mario world 2 yoshis island': 1995, 'chrono trigger': 1995,
+        'donkey kong country 2 diddys kong quest': 1995, 'mega man x3': 1995, 'kirby super star': 1996,
+        'super mario rpg legend of the seven stars': 1996, 'donkey kong country 3 dixie kongs double trouble': 1996,
+        'kirbys dream land 3': 1997,
+        'golden axe': 1989, 'the revenge of shinobi': 1989, 'revenge of shinobi the': 1989,
+        'shadow dancer': 1990, 'shadow dancer the secret of shinobi': 1990, 'sonic the hedgehog': 1991,
+        'streets of rage': 1991, 'streets of rage bare knuckle ikari no tekken': 1991,
+        'golden axe ii': 1991, 'golden axe 2': 1991, 'toejam & earl': 1991, 'toejam earl': 1991,
+        'sonic the hedgehog 2': 1992, 'streets of rage 2': 1992, 'shining force': 1992,
+        'dr robotniks mean bean machine': 1993, 'mortal kombat': 1993, 'sonic spinball': 1993,
+        'toejam & earl in panic on funkotron': 1993, 'toejam earl in panic on funkotron': 1993,
+        'gunstar heroes': 1993, 'shinobi iii return of the ninja master': 1993, 'phantasy star iv': 1993,
+        'shining force ii': 1993, 'sonic the hedgehog 3': 1994, 'sonic & knuckles': 1994, 'sonic knuckles': 1994,
+        'streets of rage 3': 1994, 'earthworm jim': 1994, 'mortal kombat ii': 1994, 'mortal kombat 2': 1994,
+        'comix zone': 1995, 'earthworm jim 2': 1995, 'mortal kombat 3': 1995, 'vectorman': 1995, 'vectorman 2': 1996,
+        'super mario advance': 2001, 'advance wars': 2001, 'golden sun': 2001, 'castlevania circle of the moon': 2001,
+        'mega man battle network': 2001, 'super mario world super mario advance 2': 2001,
+        'mario kart super circuit': 2001, 'sonic advance': 2001, 'wario land 4': 2001, 'wario land iv': 2001,
+        'yoshis island super mario advance 3': 2002, 'metroid fusion': 2002, 'pokemon ruby version': 2002,
+        'pokemon sapphire version': 2002, 'castlevania harmony of dissonance': 2002,
+        'kirby nightmare in dream land': 2002, 'golden sun the lost age': 2002, 'mega man zero': 2002,
+        'sonic advance 2': 2002, 'super mario advance 4 super mario bros 3': 2003, 'castlevania aria of sorrow': 2003,
+        'final fantasy tactics advance': 2003, 'advance wars 2 black hole rising': 2003, 'fire emblem': 2003,
+        'mega man zero 2': 2003, 'sonic battle': 2003, 'warioware inc mega microgames': 2003,
+        'metroid zero mission': 2004, 'pokemon firered version': 2004, 'pokemon leafgreen version': 2004,
+        'pokemon emerald version': 2004, 'the legend of zelda the minish cap': 2004, 'legend of zelda the the minish cap': 2004,
+        'kirby & the amazing mirror': 2004, 'kirby the amazing mirror': 2004, 'fire emblem the sacred stones': 2004,
+        'mega man zero 3': 2004, 'sonic advance 3': 2004, 'mario vs donkey kong': 2004, 'warioware twisted': 2004,
+        'mega man zero 4': 2005, 'mother 3': 2006
       };
+      const BUILTIN_SYSTEM_YEAR_OVERRIDES = {
+        GB: { 'mega man ii': 1991, 'mega man 2': 1991, 'mega man iii': 1992, 'mega man 3': 1992, 'mega man iv': 1993, 'mega man 4': 1993, 'mega man v': 1994, 'mega man 5': 1994 },
+        NES: { 'mega man 2': 1988, 'mega man ii': 1988, 'mega man 3': 1990, 'mega man iii': 1990, 'mega man 4': 1991, 'mega man iv': 1991, 'mega man 5': 1992, 'mega man v': 1992, 'mega man 6': 1993, 'mega man vi': 1993 }
+      };
+      const RELEASE_YEAR_MAP = { ...BUILTIN_RELEASE_YEAR_MAP, ...(DB_DATA.RELEASE_YEAR_MAP || {}) };
+      const SYSTEM_YEAR_OVERRIDES = {
+        GB: { ...BUILTIN_SYSTEM_YEAR_OVERRIDES.GB, ...(DB_DATA.SYSTEM_YEAR_OVERRIDES?.GB || {}) },
+        NES: { ...BUILTIN_SYSTEM_YEAR_OVERRIDES.NES, ...(DB_DATA.SYSTEM_YEAR_OVERRIDES?.NES || {}) },
+        ...(DB_DATA.SYSTEM_YEAR_OVERRIDES || {})
+      };
+      const DIRECT_ART_URLS = DB_DATA.DIRECT_ART_URLS || {};
+      const ART_ALIASES = DB_DATA.ART_ALIASES || {};
+      const ALIAS_MAP = DB_DATA.ALIAS_MAP || {};
+      const INTERNAL_HEADER_MAP = DB_DATA.INTERNAL_HEADER_MAP || {};
 
-      const EXT_TO_SYSTEM = {};
-      Object.values(SYSTEMS).forEach((sys) => {
-        sys.exts.forEach((ext) => {
-          EXT_TO_SYSTEM[ext] = sys.id;
-        });
-      });
+      const SYSTEMS = {
+        nes: { label: 'NES', core: 'nes', prefix: 'fceumm', ratioClass: 'ratio-nes', repo: 'Nintendo_-_Nintendo_Entertainment_System' },
+        fds: { label: 'NES', core: 'nes', prefix: 'fceumm', ratioClass: 'ratio-nes', repo: 'Nintendo_-_Family_Computer_Disk_System' },
+        unf: { label: 'NES', core: 'nes', prefix: 'fceumm', ratioClass: 'ratio-nes', repo: 'Nintendo_-_Nintendo_Entertainment_System' },
+        unif: { label: 'NES', core: 'nes', prefix: 'fceumm', ratioClass: 'ratio-nes', repo: 'Nintendo_-_Nintendo_Entertainment_System' },
+        sfc: { label: 'SNES', core: 'snes', prefix: 'snes9x', ratioClass: 'ratio-snes', repo: 'Nintendo_-_Super_Nintendo_Entertainment_System' },
+        smc: { label: 'SNES', core: 'snes', prefix: 'snes9x', ratioClass: 'ratio-snes', repo: 'Nintendo_-_Super_Nintendo_Entertainment_System' },
+        fig: { label: 'SNES', core: 'snes', prefix: 'snes9x', ratioClass: 'ratio-snes', repo: 'Nintendo_-_Super_Nintendo_Entertainment_System' },
+        swc: { label: 'SNES', core: 'snes', prefix: 'snes9x', ratioClass: 'ratio-snes', repo: 'Nintendo_-_Super_Nintendo_Entertainment_System' },
+        gba: { label: 'GBA', core: 'gba', prefix: 'mgba', ratioClass: 'ratio-gb', repo: 'Nintendo_-_Game_Boy_Advance' },
+        gb: { label: 'GB', core: 'gb', prefix: 'gambatte', ratioClass: 'ratio-gb', repo: 'Nintendo_-_Game_Boy' },
+        gbc: { label: 'GBC', core: 'gbc', prefix: 'gambatte', ratioClass: 'ratio-gb', repo: 'Nintendo_-_Game_Boy_Color' },
+        md: { label: 'Genesis', core: 'segaMD', prefix: 'genesis_plus_gx', ratioClass: 'ratio-genesis', repo: 'Sega_-_Mega_Drive_-_Genesis' },
+        gen: { label: 'Genesis', core: 'segaMD', prefix: 'genesis_plus_gx', ratioClass: 'ratio-genesis', repo: 'Sega_-_Mega_Drive_-_Genesis' },
+        smd: { label: 'Genesis', core: 'segaMD', prefix: 'genesis_plus_gx', ratioClass: 'ratio-genesis', repo: 'Sega_-_Mega_Drive_-_Genesis' },
+        bin: { label: 'Genesis', core: 'segaMD', prefix: 'genesis_plus_gx', ratioClass: 'ratio-genesis', repo: 'Sega_-_Mega_Drive_-_Genesis' }
+      };
+      const ROM_EXT_RE = /\.(nes|fds|unf|unif|sfc|smc|fig|swc|gba|gb|gbc|md|gen|bin|smd|zip|7z)$/i;
+      const CORE_PREFIX_MAP = { nes: 'fceumm', snes: 'snes9x', gba: 'mgba', gb: 'gambatte', gbc: 'gambatte', segaMD: 'genesis_plus_gx' };
+      const SYSTEM_RATIO_BY_LABEL = { NES: 'ratio-nes', SNES: 'ratio-snes', GBA: 'ratio-gb', GB: 'ratio-gb', GBC: 'ratio-gb', Genesis: 'ratio-genesis' };
+      const SYSTEM_DEFAULT_YEAR = { NES: 1988, SNES: 1993, GB: 1992, Genesis: 1992, GBC: 1999, GBA: 2003 };
+      const MINOR_WORDS = new Set(['of', 'the', 'and', 'in', 'to', 'a', 'an', 'for', 'on', 'at', 'by', 'with']);
+      const CORE_DB_NAME = 'RetroVaultOfflineCores', CORE_STORE_NAME = 'cores', LIB_DB_NAME = 'RetroVaultLibrary', LIB_STORE_NAME = 'roms';
+      const SORT_PREF_KEY = 'RetroVaultSortPreference', THEME_PREF_KEY = 'RetroVaultThemePreference', SCRAPER_PREF_KEY = 'RetroVaultScraperSettings';
+      const VALID_SORTS = new Set(['az', 'za', 'favorites', 'release_asc', 'release_desc', 'system', 'recent']);
+      const VALID_THEMES = new Set(['default', 'midnight', 'crimson', 'emerald', 'purple']);
+      const VALID_REGIONS = new Set(['USA', 'Europe', 'Japan', 'World']);
+      const BAD_ART_CHARS = new Set(['&', '*', '/', ':', '`', '<', '>', '?', '|', '"', String.fromCharCode(92)]);
+      const sanitizeArtName = (s) => Array.from(String(s || ''), (ch) => BAD_ART_CHARS.has(ch) ? '_' : ch).join('');
+      const restoreDisplayAmpersand = (s) => String(s || '').replace(/\s_\s/g, ' & ').replace(/\bMegaman\b/g, 'Mega Man');
+      const dbConnections = new Map();
 
-      const SYSTEM_ORDER = ['NES', 'SNES', 'GB', 'GBC', 'GBA', 'Genesis'];
+      function generateId() { if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') { try { return crypto.randomUUID(); } catch (e) {} } return 'rv-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
+      function loadSavedPref(key, validSet, fallback) { try { const v = localStorage.getItem(key); return v && validSet.has(v) ? v : fallback; } catch (e) { return fallback; } }
 
-      // ---------- Settings & Scraper Configuration ----------
-      const SETTINGS_KEY = 'retrovault_scraper_settings_v2';
       function loadScraperSettings() {
+        const defaults = {
+          preferredRegion: 'USA',
+          enableTheGamesDb: true,
+          tgdbApiKey: ''
+        };
         try {
-          const raw = localStorage.getItem(SETTINGS_KEY);
-          const parsed = raw ? JSON.parse(raw) : {};
+          const raw = localStorage.getItem(SCRAPER_PREF_KEY);
+          if (!raw) return defaults;
+          const parsed = JSON.parse(raw);
           return {
-            preferredRegion: parsed.preferredRegion || 'USA',
+            preferredRegion: VALID_REGIONS.has(parsed.preferredRegion) ? parsed.preferredRegion : 'USA',
             enableTheGamesDb: parsed.enableTheGamesDb !== undefined ? Boolean(parsed.enableTheGamesDb) : true,
-            tgdbApiKey: parsed.tgdbApiKey || '',
-            enableLaunchBox: parsed.enableLaunchBox !== undefined ? Boolean(parsed.enableLaunchBox) : true
+            tgdbApiKey: parsed.tgdbApiKey || ''
           };
         } catch (e) {
-          return {
-            preferredRegion: 'USA',
-            enableTheGamesDb: true,
-            tgdbApiKey: '',
-            enableLaunchBox: true
-          };
+          return defaults;
         }
       }
 
       let scraperSettings = loadScraperSettings();
 
-      function saveScraperSettings(next) {
-        scraperSettings = { ...scraperSettings, ...next };
+      function saveScraperSettings() {
         try {
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify(scraperSettings));
-        } catch (e) {
-          console.warn('Could not persist settings', e);
+          localStorage.setItem(SCRAPER_PREF_KEY, JSON.stringify(scraperSettings));
+        } catch (e) {}
+      }
+
+      function applyTheme(themeVal) {
+        const t = VALID_THEMES.has(themeVal) ? themeVal : 'default';
+        if (t === 'default') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
+        document.querySelectorAll('.theme-chip').forEach((c) => c.classList.toggle('active', c.dataset.themeVal === t));
+        try { localStorage.setItem(THEME_PREF_KEY, t); } catch (e) {}
+      }
+
+      let library = [], activeFilter = 'ALL', activeSort = loadSavedPref(SORT_PREF_KEY, VALID_SORTS, 'az'), targetArtGameId = null, activeGame = null;
+      let feedbackTimer = null, fpsRafId = null, fpsFrames = 0, fpsLastTime = 0, bootWatchdogTimer = null, canvasPollTimer = null, activeRomBlobUrl = null, lastBootStage = 'Initializing...';
+      let ejsEngineAlreadyLoaded = false, artProbeGeneration = 0, chooseArtGeneration = 0;
+      const libraryMap = new Map();
+      let offlineCoreUrls = Object.create(null), offlineCoreBytes = Object.create(null), offlineCoreTexts = Object.create(null);
+
+      let activeProbeCount = 0;
+      const probeQueue = [];
+      const MAX_CONCURRENT_PROBES = 4;
+      function scheduleProbe(fn, priority = false) {
+        return new Promise((resolve) => {
+          const run = () => {
+            activeProbeCount++;
+            Promise.resolve()
+              .then(fn)
+              .then(resolve, () => resolve(false))
+              .finally(() => {
+                activeProbeCount--;
+                if (probeQueue.length > 0) {
+                  const next = probeQueue.shift();
+                  next();
+                }
+              });
+          };
+          if (activeProbeCount < MAX_CONCURRENT_PROBES) run();
+          else if (priority) probeQueue.unshift(run);
+          else probeQueue.push(run);
+        });
+      }
+
+      const $ = (id) => document.getElementById(id);
+      const gameGrid = $('gameGrid'), emptyState = $('emptyState'), systemList = $('systemList');
+      const romInput = $('romInput'), artInput = $('artInput'), coreInput = $('coreInput'), vaultImportInput = $('vaultImportInput');
+      const folderLabel = $('folderLabel'), romCountLabel = $('romCountLabel'), vaultFeedback = $('vaultFeedback');
+      const coreStatusPill = $('coreStatusPill'), coreStatusList = $('coreStatusList'), settingsModal = $('settingsModal');
+      const chooseArtModal = $('chooseArtModal'), chooseArtGrid = $('chooseArtGrid'), chooseArtStatus = $('chooseArtStatus'), chooseArtModalTitle = $('chooseArtModalTitle');
+      const emulatorOverlay = $('emulatorOverlay'), ejsHost = $('ejs-host'), bootConsole = $('bootConsole'), bootStatusText = $('bootStatusText');
+      const sortSelect = $('sortSelect'), fpsCounter = $('fpsCounter');
+
+      if (sortSelect) sortSelect.value = activeSort;
+      applyTheme(loadSavedPref(THEME_PREF_KEY, VALID_THEMES, 'default'));
+
+      function syncScraperSettingsUI() {
+        if ($('preferredRegionSelect')) $('preferredRegionSelect').value = scraperSettings.preferredRegion;
+        if ($('enableTheGamesDbChk')) $('enableTheGamesDbChk').checked = Boolean(scraperSettings.enableTheGamesDb);
+        if ($('tgdbApiKeyInput')) $('tgdbApiKeyInput').value = scraperSettings.tgdbApiKey || '';
+      }
+      syncScraperSettingsUI();
+
+      function bindScraperSettingsListeners() {
+        $('preferredRegionSelect')?.addEventListener('change', (e) => {
+          scraperSettings.preferredRegion = VALID_REGIONS.has(e.target.value) ? e.target.value : 'USA';
+          saveScraperSettings();
+        });
+        $('enableTheGamesDbChk')?.addEventListener('change', (e) => {
+          scraperSettings.enableTheGamesDb = e.target.checked;
+          saveScraperSettings();
+        });
+        $('tgdbApiKeyInput')?.addEventListener('input', (e) => {
+          scraperSettings.tgdbApiKey = e.target.value;
+          saveScraperSettings();
+        });
+
+        $('rescrapeAllBtn')?.addEventListener('click', async () => {
+          if (!library.length) { showVaultFeedback('No ROMs in library to re-scrape.', true); return; }
+          const toSave = [];
+          for (const g of library) {
+            g.resolvedArtUrl = null;
+            g.artIndex = 0;
+            g.artCandidates = buildArtCandidates(g.filename, g.repo, extractInternalHeaderTitle(g.romBytes, g.core));
+            g.releaseYear = resolveReleaseYear(g, true);
+            toSave.push(g);
+          }
+          await saveGamesBatchToDB(toSave);
+          renderGrid();
+          showVaultFeedback(`Re-scraping ${library.length} game(s) with ${scraperSettings.preferredRegion} priority...`);
+        });
+      }
+      bindScraperSettingsListeners();
+
+      function startFpsMeter() {
+        stopFpsMeter(); fpsFrames = 0; fpsLastTime = performance.now();
+        if (fpsCounter) { fpsCounter.textContent = '-- FPS'; fpsCounter.className = 'fps-pill'; }
+        const tick = (now) => {
+          fpsFrames++; const elapsed = now - fpsLastTime;
+          if (elapsed >= 500) {
+            const fps = Math.round((fpsFrames * 1000) / elapsed);
+            if (fpsCounter) { fpsCounter.textContent = `${fps} FPS`; fpsCounter.className = `fps-pill ${fps >= 50 ? 'good' : (fps < 35 ? 'low' : '')}`; }
+            fpsFrames = 0; fpsLastTime = now;
+          }
+          fpsRafId = requestAnimationFrame(tick);
+        };
+        fpsRafId = requestAnimationFrame(tick);
+      }
+      function stopFpsMeter() { if (fpsRafId) { cancelAnimationFrame(fpsRafId); fpsRafId = null; } if (fpsCounter) { fpsCounter.textContent = '-- FPS'; fpsCounter.className = 'fps-pill'; } }
+
+      function swapRomanArabicKeys(key) {
+        if (!key) return [];
+        const toArabic = key
+          .replace(/\bviii\b/g, '8').replace(/\bvii\b/g, '7').replace(/\bvi\b/g, '6')
+          .replace(/\biv\b/g, '4').replace(/\bv\b/g, '5').replace(/\biii\b/g, '3').replace(/\bii\b/g, '2');
+        const toRoman = key
+          .replace(/\b8\b/g, 'viii').replace(/\b7\b/g, 'vii').replace(/\b6\b/g, 'vi')
+          .replace(/\b5\b/g, 'v').replace(/\b4\b/g, 'iv').replace(/\b3\b/g, 'iii').replace(/\b2\b/g, 'ii');
+        return [...new Set([key, toArabic, toRoman])];
+      }
+
+      function lookupYearByKey(rawKey, systemLabel = '') {
+        if (!rawKey) return null;
+        const sysMap = systemLabel ? SYSTEM_YEAR_OVERRIDES[systemLabel] : null;
+        for (const key of swapRomanArabicKeys(rawKey)) {
+          if (sysMap && sysMap[key]) return sysMap[key];
+          if (RELEASE_YEAR_MAP[key]) return RELEASE_YEAR_MAP[key];
+          const prefixKey = key.split(/\s+(?:super mario land|the|a)\b/)[0].trim();
+          if (prefixKey && prefixKey !== key) {
+            if (sysMap && sysMap[prefixKey]) return sysMap[prefixKey];
+            if (RELEASE_YEAR_MAP[prefixKey]) return RELEASE_YEAR_MAP[prefixKey];
+          }
         }
+        return null;
       }
 
-      // ---------- IndexedDB Persistence ----------
-      const DB_NAME = 'RetroVaultDB';
-      const DB_VERSION = 1;
-      const STORE_GAMES = 'games';
-      let dbInstance = null;
-
-      function openDB() {
-        if (dbInstance) return Promise.resolve(dbInstance);
-        return new Promise((resolve, reject) => {
-          const req = indexedDB.open(DB_NAME, DB_VERSION);
-          req.onupgradeneeded = (e) => {
-            const db = e.target.result;
-            if (!db.objectStoreNames.contains(STORE_GAMES)) {
-              db.createObjectStore(STORE_GAMES, { keyPath: 'id' });
+      function resolveReleaseYear(game, forceRecalc = false) {
+        if (!forceRecalc && typeof game.releaseYear === 'number' && game.releaseYear > 1970) {
+          return game.releaseYear;
+        }
+        const candidates = [game.matchedTitle, game.title, stripTagsAndExt(game.filename || '')].filter(Boolean);
+        for (const cand of candidates) {
+          const baseKey = normalizeLookupKey(cand);
+          const direct = lookupYearByKey(baseKey, game.system);
+          if (direct) return direct;
+          for (const k of swapRomanArabicKeys(baseKey)) {
+            if (ALIAS_MAP[k]) {
+              for (const alias of ALIAS_MAP[k]) {
+                const aliasYear = lookupYearByKey(normalizeLookupKey(alias), game.system);
+                if (aliasYear) return aliasYear;
+              }
             }
+          }
+        }
+        const m = String(game.filename || '').match(/\((19[89]\d|200\d)\)/);
+        if (m) return Number(m[1]);
+        if (!forceRecalc && typeof game.releaseYear === 'number' && game.releaseYear > 1970) return game.releaseYear;
+        return SYSTEM_DEFAULT_YEAR[game.system] || 1995;
+      }
+
+      function getSequelOrderNumber(title) {
+        const clean = normalizeLookupKey(title);
+        if (/\bdr wilys revenge\b/.test(clean)) return 1;
+        const m = clean.match(/\b(viii|vii|vi|iv|v|iii|ii|i|[1-9])\b\s*$/);
+        if (!m) return 1;
+        const tok = m[1];
+        const map = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8 };
+        return map[tok] || Number(tok) || 1;
+      }
+
+      function compareTitlesWithSequelOrder(aTitle, bTitle) {
+        const na = normalizeLookupKey(aTitle).replace(/\b(dr wilys revenge|viii|vii|vi|iv|v|iii|ii|i|[1-9])\b\s*$/, '').trim();
+        const nb = normalizeLookupKey(bTitle).replace(/\b(dr wilys revenge|viii|vii|vi|iv|v|iii|ii|i|[1-9])\b\s*$/, '').trim();
+        if (na && na === nb) {
+          const sa = getSequelOrderNumber(aTitle);
+          const sb = getSequelOrderNumber(bTitle);
+          if (sa !== sb) return sa - sb;
+        }
+        return aTitle.localeCompare(bTitle, undefined, { numeric: true, sensitivity: 'base' });
+      }
+
+      function showVaultFeedback(msg, isError = false) { if (!vaultFeedback) return; vaultFeedback.textContent = msg; vaultFeedback.style.color = isError ? '#f87171' : '#60a5fa'; clearTimeout(feedbackTimer); feedbackTimer = setTimeout(() => { vaultFeedback.textContent = ''; }, 4500); }
+      function uint8ToBase64(bytes) { const parts = []; for (let i = 0; i < bytes.length; i += 0x8000) parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000))); return btoa(parts.join('')); }
+      function base64ToUint8(b64) { const bin = atob(b64), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return bytes; }
+      function readBlobAsText(blob) { return blob?.text ? blob.text() : new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result || '')); r.onerror = () => rej(r.error); r.readAsText(blob); }); }
+      function escapeHtml(str) { return String(str).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+
+      async function parseLargeVaultFile(file) {
+        const CHUNK_SIZE = 4 * 1024 * 1024;
+        const decoder = new TextDecoder();
+        let offset = 0, buf = '', pos = 0, eof = false;
+
+        async function ensure(minChars) {
+          while (!eof && buf.length - pos < minChars) {
+            if (pos > 0) {
+              buf = buf.slice(pos);
+              pos = 0;
+            }
+            if (offset >= file.size) {
+              buf += decoder.decode();
+              eof = true;
+              break;
+            }
+            const end = Math.min(offset + CHUNK_SIZE, file.size);
+            const ab = await file.slice(offset, end).arrayBuffer();
+            offset = end;
+            buf += decoder.decode(ab, { stream: offset < file.size });
+            if (offset >= file.size) {
+              buf += decoder.decode();
+              eof = true;
+            }
+          }
+        }
+
+        function skipWs() {
+          while (pos < buf.length) {
+            const c = buf.charCodeAt(pos);
+            if (c === 32 || c === 10 || c === 13 || c === 9) pos++;
+            else break;
+          }
+        }
+
+        async function readStringLiteral() {
+          await ensure(2);
+          if (buf[pos] !== '"') throw new Error('Expected string');
+          let out = '"';
+          pos++;
+          while (true) {
+            await ensure(1024);
+            if (pos >= buf.length) throw new Error('Unterminated string in vault');
+            const ch = buf[pos++];
+            out += ch;
+            if (ch === '\\') {
+              await ensure(2);
+              if (pos < buf.length) out += buf[pos++];
+            } else if (ch === '"') {
+              return JSON.parse(out);
+            }
+          }
+        }
+
+        async function readBalancedValue() {
+          await ensure(16);
+          skipWs();
+          const first = buf[pos];
+          if (first === '"') return JSON.stringify(await readStringLiteral());
+          if (first !== '{' && first !== '[') {
+            let prim = '';
+            while (true) {
+              await ensure(64);
+              if (pos >= buf.length) break;
+              const ch = buf[pos];
+              if (ch === ',' || ch === '}' || ch === ']' || ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t') break;
+              prim += ch;
+              pos++;
+            }
+            return prim;
+          }
+          const chunks = [];
+          let depth = 0, inStr = false, esc = false;
+          while (true) {
+            await ensure(65536);
+            if (pos >= buf.length) throw new Error('Unexpected end of vault file');
+            const start = pos;
+            while (pos < buf.length) {
+              const c = buf.charCodeAt(pos++);
+              if (inStr) {
+                if (esc) esc = false;
+                else if (c === 92) esc = true;
+                else if (c === 34) inStr = false;
+              } else {
+                if (c === 34) inStr = true;
+                else if (c === 123 || c === 91) depth++;
+                else if (c === 125 || c === 93) {
+                  depth--;
+                  if (depth === 0) {
+                    chunks.push(buf.slice(start, pos));
+                    return chunks.join('');
+                  }
+                }
+              }
+            }
+            chunks.push(buf.slice(start, pos));
+          }
+        }
+
+        const result = { format: '', cores: {}, games: [] };
+        await ensure(16);
+        skipWs();
+        if (buf[pos] !== '{') throw new Error('Invalid .retrovault backup file.');
+        pos++;
+        while (true) {
+          await ensure(32);
+          skipWs();
+          if (buf[pos] === '}') { pos++; break; }
+          if (buf[pos] === ',') { pos++; continue; }
+          const key = await readStringLiteral();
+          await ensure(16);
+          skipWs();
+          if (buf[pos] === ':') pos++;
+          await ensure(16);
+          skipWs();
+          if (key === 'cores' && buf[pos] === '{') {
+            pos++;
+            while (true) {
+              await ensure(32);
+              skipWs();
+              if (buf[pos] === '}') { pos++; break; }
+              if (buf[pos] === ',') { pos++; continue; }
+              const coreKey = await readStringLiteral();
+              await ensure(16);
+              skipWs();
+              if (buf[pos] === ':') pos++;
+              const coreJson = await readBalancedValue();
+              result.cores[coreKey] = JSON.parse(coreJson);
+            }
+          } else if (key === 'games' && buf[pos] === '[') {
+            pos++;
+            while (true) {
+              await ensure(32);
+              skipWs();
+              if (buf[pos] === ']') { pos++; break; }
+              if (buf[pos] === ',') { pos++; continue; }
+              const gameJson = await readBalancedValue();
+              result.games.push(JSON.parse(gameJson));
+            }
+          } else {
+            const valJson = await readBalancedValue();
+            result[key] = JSON.parse(valJson);
+          }
+        }
+        return result;
+      }
+
+      async function registerOfflineCoreAsset(key, blobOrData) {
+        if (offlineCoreUrls[key]) URL.revokeObjectURL(offlineCoreUrls[key]);
+        let rawBlob, rawBytes = null;
+        if (blobOrData instanceof Blob) { rawBlob = blobOrData; try { rawBytes = new Uint8Array(await blobOrData.arrayBuffer()); } catch (e) {} }
+        else if (blobOrData?.bytes) { rawBytes = blobOrData.bytes instanceof Uint8Array ? blobOrData.bytes : new Uint8Array(blobOrData.bytes); rawBlob = new Blob([rawBytes], { type: blobOrData.type || 'application/octet-stream' }); }
+        else return;
+        const mime = key.endsWith('.js') ? 'text/javascript' : (key.endsWith('.wasm') ? 'application/wasm' : (key.endsWith('.json') ? 'application/json' : (key.endsWith('.css') ? 'text/css' : 'application/octet-stream')));
+        const typedBlob = rawBlob.type === mime ? rawBlob : rawBlob.slice(0, rawBlob.size, mime);
+        offlineCoreUrls[key] = URL.createObjectURL(typedBlob);
+        if (rawBytes) offlineCoreBytes[key] = { bytes: rawBytes, type: mime };
+        if (key.endsWith('.js') || key.endsWith('.json') || key.endsWith('.css')) { try { offlineCoreTexts[key] = await readBlobAsText(typedBlob); } catch (e) {} }
+      }
+
+      function showConfirm(message) {
+        return new Promise((resolve) => {
+          const modal = $('confirmModal'); $('confirmMessage').textContent = message; modal.classList.add('active');
+          const cleanup = (res) => { modal.classList.remove('active'); $('confirmOkBtn').onclick = $('confirmCancelBtn').onclick = $('confirmCancelX').onclick = null; resolve(res); };
+          $('confirmOkBtn').onclick = () => cleanup(true); $('confirmCancelBtn').onclick = $('confirmCancelX').onclick = () => cleanup(false);
+        });
+      }
+
+      function openDB(name, storeName) {
+        const k = `${name}:${storeName}`;
+        if (dbConnections.has(k)) return dbConnections.get(k);
+        const p = new Promise((resolve, reject) => {
+          const req = indexedDB.open(name, 1);
+          req.onupgradeneeded = (e) => { if (!e.target.result.objectStoreNames.contains(storeName)) e.target.result.createObjectStore(storeName); };
+          req.onsuccess = (e) => { const db = e.target.result; db.onclose = () => dbConnections.delete(k); resolve(db); };
+          req.onerror = (e) => { dbConnections.delete(k); reject(e.target.error); };
+        });
+        dbConnections.set(k, p); return p;
+      }
+
+      async function withStore(dbName, storeName, mode, cb) {
+        try {
+          const db = await openDB(dbName, storeName);
+          return await new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, mode), store = tx.objectStore(storeName);
+            let req; try { req = cb(store, tx); } catch (err) { reject(err); return; }
+            tx.oncomplete = () => resolve(req && req.result !== undefined ? req.result : req);
+            tx.onerror = (e) => reject(e.target.error); tx.onabort = (e) => reject(e.target.error || new Error('Aborted'));
+          });
+        } catch (err) { return undefined; }
+      }
+
+      async function saveCoreToDB(name, f) { const rec = f?.bytes ? { bytes: f.bytes, type: f.type } : { bytes: new Uint8Array(await f.arrayBuffer()), type: f.type || 'application/octet-stream' }; return withStore(CORE_DB_NAME, CORE_STORE_NAME, 'readwrite', (s) => s.put(rec, name)); }
+      const deleteCoreFromDB = (n) => withStore(CORE_DB_NAME, CORE_STORE_NAME, 'readwrite', (s) => s.delete(n));
+      const clearAllCoresFromDB = () => withStore(CORE_DB_NAME, CORE_STORE_NAME, 'readwrite', (s) => s.clear());
+      const deleteGameFromDB = (id) => withStore(LIB_DB_NAME, LIB_STORE_NAME, 'readwrite', (s) => s.delete(id));
+      const clearLibraryDB = () => withStore(LIB_DB_NAME, LIB_STORE_NAME, 'readwrite', (s) => s.clear());
+
+      function toGameRecord(g) { return { id: g.id, filename: g.filename, title: g.title, matchedTitle: g.matchedTitle || null, resolvedArtUrl: g.resolvedArtUrl || null, system: g.system, core: g.core, repo: g.repo, romBytes: g.romBytes, customArtUrl: g.customArtUrl || null, addedAt: g.addedAt || 0, releaseYear: resolveReleaseYear(g), favorite: Boolean(g.favorite) }; }
+      const saveGameToDB = (g) => withStore(LIB_DB_NAME, LIB_STORE_NAME, 'readwrite', (s) => s.put(toGameRecord(g), g.id));
+      const saveGamesBatchToDB = (gs) => !gs.length ? Promise.resolve() : withStore(LIB_DB_NAME, LIB_STORE_NAME, 'readwrite', (s) => { for (const g of gs) s.put(toGameRecord(g), g.id); });
+
+      async function loadAllCoresFromDB() {
+        const res = await withStore(CORE_DB_NAME, CORE_STORE_NAME, 'readonly', (st) => { const k = st.getAllKeys(), v = st.getAll(); return { get result() { return { keys: k.result || [], vals: v.result || [] }; } }; });
+        if (res && Array.isArray(res.keys)) for (let i = 0; i < res.keys.length; i++) { const key = String(res.keys[i]).toLowerCase(); if (key && res.vals[i]) await registerOfflineCoreAsset(key, res.vals[i]); }
+        updateCoreStatusUI();
+      }
+
+      function repairStoredTitle(rec, fname) {
+        const fromFile = formatCanonicalTitle(fname) || stripRomExt(fname);
+        const stored = restoreDisplayAmpersand(rec.matchedTitle || rec.title || '');
+        if (!stored) return fromFile;
+        const cleanStored = restoreDisplayAmpersand(formatCanonicalTitle(stored)) || fromFile;
+        if (fromFile.length > cleanStored.length && fromFile.toLowerCase().startsWith(cleanStored.toLowerCase())) {
+          return fromFile;
+        }
+        return cleanStored;
+      }
+
+      function isCachedArtAcceptable(titleKey, resolvedArtUrl) {
+        if (!resolvedArtUrl) return false;
+        if (/thegamesdb\.net|\/api\/scrape/i.test(resolvedArtUrl)) return true;
+        const directUrl = DIRECT_ART_URLS[titleKey];
+        if (directUrl && resolvedArtUrl !== directUrl) return false;
+        const decoded = decodeURIComponent(resolvedArtUrl);
+        if (scraperSettings.preferredRegion === 'USA' && /\(Europe\)/i.test(decoded) && !/\(USA/i.test(decoded)) return false;
+        return true;
+      }
+
+      async function loadSavedLibraryFromDB() {
+        const recs = await withStore(LIB_DB_NAME, LIB_STORE_NAME, 'readonly', (s) => s.getAll()) || [];
+        library = []; libraryMap.clear();
+        const repairedToSave = [];
+        recs.forEach((rec, idx) => {
+          const bytes = rec.romBytes instanceof Uint8Array ? rec.romBytes : new Uint8Array(rec.romBytes);
+          const core = ({ fceumm: 'nes', snes9x: 'snes', mgba: 'gba', gambatte: rec.system === 'GBC' ? 'gbc' : 'gb', genesis_plus_gx: 'segaMD' }[rec.core]) || rec.core;
+          const fname = rec.filename || `${rec.title}.${core}`;
+          const fixedTitle = repairStoredTitle(rec, fname);
+          const titleKey = normalizeLookupKey(fixedTitle);
+          const baseCandidates = buildArtCandidates(fname, rec.repo, extractInternalHeaderTitle(bytes, core));
+          const isGoodCachedUrl = isCachedArtAcceptable(titleKey, rec.resolvedArtUrl);
+          const candidates = isGoodCachedUrl
+            ? [{ url: rec.resolvedArtUrl, dbName: fixedTitle, source: 'Cached' }, ...baseCandidates.filter((c) => c.url !== rec.resolvedArtUrl)]
+            : baseCandidates;
+          const game = {
+            id: rec.id,
+            filename: fname,
+            title: fixedTitle,
+            matchedTitle: fixedTitle,
+            resolvedArtUrl: isGoodCachedUrl ? rec.resolvedArtUrl : null,
+            system: rec.system,
+            core,
+            repo: rec.repo,
+            ratioClass: SYSTEM_RATIO_BY_LABEL[rec.system] || 'ratio-nes',
+            romBytes: bytes,
+            artCandidates: candidates,
+            artIndex: 0,
+            customArtUrl: rec.customArtUrl || null,
+            addedAt: typeof rec.addedAt === 'number' ? rec.addedAt : idx,
+            releaseYear: typeof rec.releaseYear === 'number' ? rec.releaseYear : null,
+            favorite: Boolean(rec.favorite)
           };
-          req.onsuccess = () => {
-            dbInstance = req.result;
-            resolve(dbInstance);
-          };
-          req.onerror = () => reject(req.error);
+          const recalcYear = resolveReleaseYear(game, true);
+          game.releaseYear = recalcYear;
+          if (fixedTitle !== rec.title || recalcYear !== rec.releaseYear || (!isGoodCachedUrl && rec.resolvedArtUrl)) {
+            repairedToSave.push(game);
+          }
+          library.push(game); libraryMap.set(game.id, game);
         });
+        if (repairedToSave.length) {
+          saveGamesBatchToDB(repairedToSave);
+        }
+        renderSystems(); renderGrid();
       }
 
-      async function dbGetAllGames() {
-        const db = await openDB();
-        return new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE_GAMES, 'readonly');
-          const req = tx.objectStore(STORE_GAMES).getAll();
-          req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => reject(req.error);
-        });
+      function updateCoreStatusUI() {
+        const keys = Object.keys(offlineCoreUrls).sort();
+        coreStatusPill.textContent = `${keys.length} Cached`; coreStatusPill.classList.toggle('ready', keys.length > 0);
+        if (!coreStatusList) return;
+        coreStatusList.innerHTML = keys.length === 0
+          ? `<div class="core-item"><span style="color: var(--text-secondary);">No offline EmulatorJS core files cached yet.</span></div>`
+          : keys.map((f) => `<div class="core-item"><span style="font-family: var(--font-mono); font-size: 11.5px; word-break: break-all;">${escapeHtml(f)}</span><div class="core-item-right"><span class="core-badge-ok">CACHED</span><button type="button" class="core-del-btn" data-core-key="${escapeHtml(f)}">Remove</button></div></div>`).join('');
       }
 
-      async function dbPutGame(game) {
-        const db = await openDB();
-        return new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE_GAMES, 'readwrite');
-          const req = tx.objectStore(STORE_GAMES).put(game);
-          req.onsuccess = () => resolve();
-          req.onerror = () => reject(req.error);
-        });
-      }
+      coreStatusList.addEventListener('click', async (e) => {
+        const btn = e.target.closest('.core-del-btn'); if (!btn) return;
+        const key = btn.dataset.coreKey;
+        if (offlineCoreUrls[key]) { URL.revokeObjectURL(offlineCoreUrls[key]); delete offlineCoreUrls[key]; }
+        delete offlineCoreBytes[key]; delete offlineCoreTexts[key];
+        await deleteCoreFromDB(key); updateCoreStatusUI();
+      });
 
-      async function dbDeleteGame(id) {
-        const db = await openDB();
-        return new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE_GAMES, 'readwrite');
-          const req = tx.objectStore(STORE_GAMES).delete(id);
-          req.onsuccess = () => resolve();
-          req.onerror = () => reject(req.error);
-        });
-      }
+      $('coreBtn').addEventListener('click', () => coreInput.click());
+      coreInput.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []);
+        let n = 0;
+        for (const f of files) { const key = f.name.toLowerCase(); await registerOfflineCoreAsset(key, f); if ((await saveCoreToDB(key, offlineCoreBytes[key] || f)) !== undefined) n++; }
+        coreInput.value = ''; updateCoreStatusUI();
+        if (files.length) showVaultFeedback(`Cached ${n} EmulatorJS file(s).`);
+      });
 
-      async function dbClearGames() {
-        const db = await openDB();
-        return new Promise((resolve, reject) => {
-          const tx = db.transaction(STORE_GAMES, 'readwrite');
-          const req = tx.objectStore(STORE_GAMES).clear();
-          req.onsuccess = () => resolve();
-          req.onerror = () => reject(req.error);
-        });
-      }
+      $('settingsBtn').addEventListener('click', () => {
+        syncScraperSettingsUI();
+        updateCoreStatusUI();
+        settingsModal.classList.add('active');
+      });
+      $('closeSettingsModalBtn').addEventListener('click', () => settingsModal.classList.remove('active'));
+      $('themeGrid').addEventListener('click', (e) => { const c = e.target.closest('.theme-chip'); if (c) applyTheme(c.dataset.themeVal); });
+      $('clearAllCoresBtn').addEventListener('click', async () => {
+        if (!Object.keys(offlineCoreUrls).length || !(await showConfirm('Remove all cached offline core files?'))) return;
+        for (const k of Object.keys(offlineCoreUrls)) URL.revokeObjectURL(offlineCoreUrls[k]);
+        offlineCoreUrls = Object.create(null); offlineCoreBytes = Object.create(null); offlineCoreTexts = Object.create(null);
+        await clearAllCoresFromDB(); updateCoreStatusUI();
+      });
+      $('clearLibBtn').addEventListener('click', async () => { if (!library.length || !(await showConfirm('Remove all saved ROMs from RetroVault?'))) return; library = []; libraryMap.clear(); activeFilter = 'ALL'; await clearLibraryDB(); renderSystems(); renderGrid(); });
 
-      // ---------- Title Normalization & Parsing ----------
-      function normalizeKey(str) {
+      $('exportVaultBtn').addEventListener('click', async () => {
+        const coreKeys = Object.keys(offlineCoreBytes);
+        if (!library.length && !coreKeys.length) { showVaultFeedback('Nothing to export yet.', true); return; }
+        const btn = $('exportVaultBtn'); btn.disabled = true; showVaultFeedback('Packaging backup...');
+        try {
+          await new Promise((r) => setTimeout(r, 30));
+          const parts = [
+            '{"format":"RetroVaultBackup","version":2,"exportedAt":',
+            JSON.stringify(new Date().toISOString()),
+            ',"cores":{'
+          ];
+          let firstCore = true;
+          for (const key of coreKeys) {
+            const entry = offlineCoreBytes[key];
+            if (!entry?.bytes) continue;
+            if (!firstCore) parts.push(',');
+            firstCore = false;
+            parts.push(
+              JSON.stringify(key),
+              ':',
+              JSON.stringify({ type: entry.type, data: uint8ToBase64(entry.bytes) })
+            );
+          }
+          parts.push('},"games":[');
+          for (let i = 0; i < library.length; i++) {
+            const g = library[i];
+            if (i > 0) parts.push(',');
+            parts.push(JSON.stringify({
+              id: g.id,
+              filename: g.filename,
+              title: g.title,
+              matchedTitle: g.matchedTitle || null,
+              resolvedArtUrl: g.resolvedArtUrl || null,
+              system: g.system,
+              core: g.core,
+              repo: g.repo,
+              customArtUrl: g.customArtUrl || null,
+              addedAt: g.addedAt || 0,
+              releaseYear: resolveReleaseYear(g),
+              favorite: Boolean(g.favorite),
+              romData: uint8ToBase64(g.romBytes)
+            }));
+          }
+          parts.push(']}');
+
+          const url = URL.createObjectURL(new Blob(parts, { type: 'application/json' }));
+          const a = document.createElement('a'); a.href = url; a.download = `retrovault-backup-${new Date().toISOString().slice(0, 10)}.retrovault`;
+          document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+          showVaultFeedback(`Exported ${library.length} ROM(s) & ${coreKeys.length} core(s).`);
+        } catch (err) { showVaultFeedback(`Export failed: ${err.message || err}`, true); } finally { btn.disabled = false; }
+      });
+
+      $('importVaultBtn').addEventListener('click', () => vaultImportInput.click());
+      vaultImportInput.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0]; if (!file) return;
+        const btn = $('importVaultBtn'); btn.disabled = true; showVaultFeedback('Restoring backup...');
+        try {
+          let parsed;
+          if (file.size < 100 * 1024 * 1024) {
+            try {
+              parsed = JSON.parse(await readBlobAsText(file));
+            } catch (readErr) {
+              parsed = await parseLargeVaultFile(file);
+            }
+          } else {
+            parsed = await parseLargeVaultFile(file);
+          }
+          if (!parsed || parsed.format !== 'RetroVaultBackup') throw new Error('Invalid .retrovault backup file.');
+          let rc = 0, rg = 0;
+          if (parsed.cores && typeof parsed.cores === 'object') {
+            for (const [rawKey, entry] of Object.entries(parsed.cores)) {
+              const key = rawKey.toLowerCase(); if (!entry?.data) continue;
+              const rec = { bytes: base64ToUint8(entry.data), type: entry.type || 'application/octet-stream' };
+              await registerOfflineCoreAsset(key, rec); await saveCoreToDB(key, rec); rc++;
+            }
+          }
+          const toSave = [], stamp = Date.now();
+          if (Array.isArray(parsed.games)) {
+            parsed.games.forEach((rec, idx) => {
+              if (!rec?.romData) return;
+              const bytes = base64ToUint8(rec.romData);
+              const core = ({ fceumm: 'nes', snes9x: 'snes', mgba: 'gba', gambatte: rec.system === 'GBC' ? 'gbc' : 'gb', genesis_plus_gx: 'segaMD' }[rec.core]) || rec.core;
+              const fname = rec.filename || `${rec.title}.${core}`;
+              const exIdx = library.findIndex((g) => g.filename === fname && g.system === rec.system), ex = exIdx >= 0 ? library[exIdx] : null;
+              const fixedTitle = repairStoredTitle(rec, fname);
+              const titleKey = normalizeLookupKey(fixedTitle);
+              const baseCandidates = buildArtCandidates(fname, rec.repo, extractInternalHeaderTitle(bytes, core));
+              const isGoodCachedUrl = isCachedArtAcceptable(titleKey, rec.resolvedArtUrl);
+              const cands = isGoodCachedUrl
+                ? [{ url: rec.resolvedArtUrl, dbName: fixedTitle, source: 'Cached' }, ...baseCandidates.filter((c) => c.url !== rec.resolvedArtUrl)]
+                : baseCandidates;
+              const gObj = {
+                id: ex ? ex.id : (rec.id || generateId()),
+                filename: fname,
+                title: fixedTitle,
+                matchedTitle: fixedTitle,
+                resolvedArtUrl: isGoodCachedUrl ? rec.resolvedArtUrl : null,
+                system: rec.system,
+                core,
+                repo: rec.repo,
+                ratioClass: SYSTEM_RATIO_BY_LABEL[rec.system] || 'ratio-nes',
+                romBytes: bytes,
+                artCandidates: cands,
+                artIndex: 0,
+                customArtUrl: rec.customArtUrl || null,
+                addedAt: typeof rec.addedAt === 'number' && rec.addedAt > 0 ? rec.addedAt : stamp + idx,
+                releaseYear: typeof rec.releaseYear === 'number' ? rec.releaseYear : null,
+                favorite: Boolean(rec.favorite || ex?.favorite)
+              };
+              gObj.releaseYear = resolveReleaseYear(gObj, true);
+              if (ex) library[exIdx] = gObj; else library.push(gObj);
+              libraryMap.set(gObj.id, gObj); toSave.push(gObj); rg++;
+            });
+          }
+          await saveGamesBatchToDB(toSave); updateCoreStatusUI(); renderSystems(); renderGrid();
+          showVaultFeedback(`Restored ${rg} ROM(s)${rc ? ` & ${rc} core(s)` : ''}.`);
+        } catch (err) { showVaultFeedback(`Import failed: ${err.message || err}`, true); } finally { vaultImportInput.value = ''; btn.disabled = false; }
+      });
+
+      function decodeAscii(b, s, len) { if (!b || s < 0 || s + len > b.length) return ''; let out = ''; for (let i = 0; i < len; i++) { const c = b[s + i]; if (c === 0) break; if (c >= 32 && c <= 126) out += String.fromCharCode(c); } return out.replace(/\s+/g, ' ').trim(); }
+      function scoreSnesHeader(b, off) { if (off + 32 > b.length) return -1; let sc = 0; for (let i = 0; i < 21; i++) { const c = b[off + i]; if (c >= 32 && c <= 126) sc += 2; else return -1; } const comp = b[off + 28] | (b[off + 29] << 8), sum = b[off + 30] | (b[off + 31] << 8); return (comp ^ sum) === 0xFFFF ? sc + 20 : sc; }
+      function extractInternalHeaderTitle(bytes, core) {
+        if (!bytes || bytes.length < 512) return '';
+        try {
+          if (core === 'snes') { const base = (bytes.length % 1024) === 512 ? 512 : 0; let bo = -1, bs = 20; for (const off of [base + 0x7FC0, base + 0xFFC0, base + 0x40FFC0]) { const s = scoreSnesHeader(bytes, off); if (s > bs) { bs = s; bo = off; } } if (bo >= 0) return decodeAscii(bytes, bo, 21); }
+          else if (core === 'gb' || core === 'gbc') return decodeAscii(bytes, 0x0134, 15);
+          else if (core === 'gba') return decodeAscii(bytes, 0x00A0, 12);
+          else if (core === 'segaMD' && decodeAscii(bytes, 0x0100, 16).includes('SEGA')) return decodeAscii(bytes, 0x0150, 48) || decodeAscii(bytes, 0x0120, 48);
+        } catch (e) {}
+        return '';
+      }
+      function toTitleCase(str) { return str.toLowerCase().split(' ').map((w, i) => !w ? '' : (i > 0 && MINOR_WORDS.has(w) ? w : w[0].toUpperCase() + w.slice(1))).join(' '); }
+      function normalizeLookupKey(str) {
         return String(str || '')
           .toLowerCase()
           .replace(/\bmegaman\b/g, 'mega man')
@@ -446,1172 +1050,810 @@
           .replace(/\s+/g, ' ')
           .trim();
       }
+      function stripRomExt(raw) { return String(raw || '').replace(ROM_EXT_RE, '').trim(); }
+      function stripTagsAndExt(raw) {
+        return stripRomExt(raw)
+          .replace(/^\d{3,4}\s*-\s*/, '')
+          .replace(/\s*\([^)]*\)/g, '')
+          .replace(/\s*\[[^\]]*\]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+      function resolveAliasBases(raw, hdr) {
+        const bases = [], noExt = stripTagsAndExt(raw), nk = normalizeLookupKey(noExt);
+        if (ALIAS_MAP[nk]) bases.push(...ALIAS_MAP[nk]);
+        for (const k of swapRomanArabicKeys(nk)) {
+          if (ALIAS_MAP[k]) bases.push(...ALIAS_MAP[k]);
+        }
+        if (hdr) {
+          const uh = hdr.toUpperCase().trim();
+          if (INTERNAL_HEADER_MAP[uh]) bases.push(INTERNAL_HEADER_MAP[uh]);
+          const hk = normalizeLookupKey(uh);
+          if (ALIAS_MAP[hk]) bases.push(...ALIAS_MAP[hk]);
+          if (uh.length >= 4 && !/^[A-Z0-9_]{1,8}$/.test(uh)) bases.push(toTitleCase(uh));
+        }
+        const sp = noExt.replace(/[_]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/\s+/g, ' ').trim();
+        if (sp && sp !== noExt) bases.push(sp, toTitleCase(sp));
+        return [...new Set(bases.map((b) => sanitizeArtName(b)))];
+      }
+      function cleanGameTitle(raw) { return stripTagsAndExt(raw).replace(/,\s*The$/i, '').trim(); }
+      function formatCanonicalTitle(raw) {
+        const cleaned = stripTagsAndExt(raw).split(/\s*~\s*/)[0].trim();
+        if (!cleaned) return '';
+        return restoreDisplayAmpersand(
+          cleaned.split(/\s+-\s+/).map((p) => {
+            const m = p.match(/^(.*),\s*(The|A|An)$/i);
+            return m ? `${m[2]} ${m[1].trim()}` : p.trim();
+          }).join(': ')
+        );
+      }
 
-      function swapRomanArabicKeys(key) {
-        const map = {
-          ' 2': ' ii', ' ii': ' 2',
-          ' 3': ' iii', ' iii': ' 3',
-          ' 4': ' iv', ' iv': ' 4',
-          ' 5': ' v', ' v': ' 5',
-          ' 6': ' vi', ' vi': ' 6'
+      function buildArtCandidates(raw, repo, hdr = '') {
+        const noExt = stripRomExt(raw);
+        const exSan = sanitizeArtName(noExt);
+        const base = sanitizeArtName(cleanGameTitle(raw));
+        const nk = normalizeLookupKey(stripTagsAndExt(raw));
+        const extraExact = [...(ART_ALIASES[nk] || [])];
+        for (const k of swapRomanArabicKeys(nk)) {
+          if (ART_ALIASES[k]) extraExact.push(...ART_ALIASES[k]);
+        }
+        const allBases = [...new Set([base, ...resolveAliasBases(raw, hdr)].filter(Boolean))];
+
+        if (window.RetroVaultScrapers && typeof window.RetroVaultScrapers.buildRegionOrderedLibretroCandidates === 'function') {
+          return window.RetroVaultScrapers.buildRegionOrderedLibretroCandidates({
+            noExt,
+            exSan,
+            base,
+            allBases,
+            extraExact,
+            directArtUrls: DIRECT_ART_URLS,
+            nk,
+            repo,
+            preferredRegion: scraperSettings.preferredRegion,
+            swapRomanArabicKeys,
+            formatCanonicalTitle
+          });
+        }
+
+        const seen = new Set();
+        const urls = [];
+        const addUrl = (url, dbName, source) => {
+          if (url && !seen.has(url)) {
+            seen.add(url);
+            urls.push({ url, dbName, source });
+          }
         };
-        const out = [key];
-        for (const [from, to] of Object.entries(map)) {
-          if (key.endsWith(from)) {
-            out.push(key.slice(0, -from.length) + to);
-          }
+        for (const b of allBases) {
+          const enc = encodeURIComponent(`${b} (${scraperSettings.preferredRegion || 'USA'})`);
+          addUrl(`https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${enc}.png`, b, 'GitHub');
         }
-        return out;
+        return urls;
       }
 
-      function stripRomTags(rawName) {
-        let name = String(rawName || '').replace(/\.[^.]+$/, '');
-        name = name.replace(/^\d+\s*[-._]\s*/, '');
-        name = name.replace(/\s*[\(\[][^)\]]*[\)\]]/g, '');
-        name = name.replace(/[_]+/g, ' ').replace(/\s+/g, ' ').trim();
-        return name;
-      }
-
-      function formatLibretroTitle(cleanTitle) {
-        let t = String(cleanTitle || '').trim();
-        t = t.replace(/\bmegaman\b/gi, 'Mega Man');
-        if (/^The\s+/i.test(t)) {
-          t = t.replace(/^The\s+(.+)$/i, '$1, The');
-        }
-        t = t.replace(/[:/\\*?"<>|]/g, '_');
-        return t;
-      }
-
-      function parseRomMetadata(fileName, systemId) {
-        const db = window.RETRO_GAMES_DB || {};
-        const directArtUrls = db.DIRECT_ART_URLS || {};
-        const titleAliases = db.TITLE_ALIASES || {};
-        const gameMeta = db.GAME_METADATA || {};
-
-        const cleanBase = stripRomTags(fileName);
-        const nk = normalizeKey(cleanBase);
-
-        let matchedMeta = null;
-        let canonicalTitle = cleanBase;
-        let releaseYear = null;
-
-        for (const k of swapRomanArabicKeys(nk)) {
-          if (gameMeta[k]) {
-            matchedMeta = gameMeta[k];
-            canonicalTitle = matchedMeta.title || cleanBase;
-            releaseYear = matchedMeta.year || null;
-            break;
-          }
-        }
-
-        const candidateTitles = new Set([canonicalTitle, cleanBase]);
-        for (const k of swapRomanArabicKeys(nk)) {
-          if (titleAliases[k]) {
-            titleAliases[k].forEach((a) => candidateTitles.add(a));
-          }
-        }
-
-        const formattedBases = new Set();
-        candidateTitles.forEach((t) => {
-          formattedBases.add(formatLibretroTitle(t));
-          formattedBases.add(t.replace(/[:/\\*?"<>|]/g, '_'));
-        });
-
-        let directUrl = null;
-        for (const k of swapRomanArabicKeys(nk)) {
-          if (directArtUrls[k]) {
-            directUrl = directArtUrls[k];
-            break;
-          }
-        }
-
-        return {
-          title: canonicalTitle,
-          year: releaseYear,
-          normalizedKey: nk,
-          directArtUrl: directUrl,
-          candidateTitles: Array.from(candidateTitles),
-          formattedBases: Array.from(formattedBases)
-        };
-      }
-
-      // ---------- High-Speed Image Probe Queue ----------
-      const MAX_CONCURRENT_PROBES = 12;
-      let activeProbes = 0;
-      const probeQueue = [];
-      const probedUrlCache = new Map();
-
-      function scheduleProbe(taskFn, priority = false) {
-        return new Promise((resolve) => {
-          const run = async () => {
-            activeProbes++;
-            try {
-              resolve(await taskFn());
-            } finally {
-              activeProbes--;
-              if (probeQueue.length > 0) {
-                const next = probeQueue.shift();
-                next();
-              }
-            }
-          };
-          if (activeProbes < MAX_CONCURRENT_PROBES) {
-            run();
-          } else if (priority) {
-            probeQueue.unshift(run);
-          } else {
-            probeQueue.push(run);
-          }
-        });
-      }
-
-      function probeImageFast(url, timeoutMs = 4500, isStaleFn = null, priority = false) {
-        if (!url) return Promise.resolve(null);
-        if (url.startsWith('data:') || url.startsWith('blob:')) return Promise.resolve(url);
-        if (probedUrlCache.has(url)) {
-          return Promise.resolve(probedUrlCache.get(url) ? url : null);
-        }
-
+      function probeImageFast(url, timeoutMs = 8000, priority = false, abortCheck = null) {
+        if (abortCheck && abortCheck()) return Promise.resolve(false);
         return scheduleProbe(() => {
-          if (isStaleFn && isStaleFn()) return Promise.resolve(null);
-          if (probedUrlCache.has(url)) {
-            return Promise.resolve(probedUrlCache.get(url) ? url : null);
-          }
+          if (abortCheck && abortCheck()) return false;
           return new Promise((resolve) => {
-            const img = new Image();
+            const tester = new Image();
             let settled = false;
-            const done = (ok) => {
+            const finish = (ok) => {
               if (settled) return;
               settled = true;
               clearTimeout(timer);
-              img.onload = null;
-              img.onerror = null;
-              probedUrlCache.set(url, ok);
-              resolve(ok ? url : null);
+              tester.onload = tester.onerror = null;
+              resolve(ok);
             };
             const timer = setTimeout(() => {
-              img.src = '';
-              done(false);
+              tester.src = '';
+              finish(false);
             }, timeoutMs);
-
-            img.onload = () => done(img.naturalWidth > 20 && img.naturalHeight > 20);
-            img.onerror = () => done(false);
-            img.src = url;
+            tester.onload = () => finish(!abortCheck?.() && tester.naturalWidth > 0 && tester.naturalHeight > 0);
+            tester.onerror = () => finish(false);
+            tester.src = url;
           });
         }, priority);
       }
 
-      // ---------- Multi-Source Box Art Resolution ----------
-      async function resolveGameArtParallel(game) {
-        const sys = SYSTEMS[game.system];
-        const repo = sys ? sys.repo : '';
-        const meta = parseRomMetadata(game.fileName, game.system);
-        const scrapers = window.RetroVaultScrapers;
+      function applyResolvedMetadataToCard(game, imgEl, artUrl, newTitle, newYear) {
+        if (artUrl) game.resolvedArtUrl = artUrl;
+        if (newTitle) {
+          game.title = newTitle;
+          game.matchedTitle = newTitle;
+        }
+        game.releaseYear = newYear || resolveReleaseYear(game, true);
+        if (imgEl && imgEl.isConnected) {
+          if (artUrl) {
+            imgEl.src = artUrl;
+            imgEl.alt = game.title;
+            imgEl.style.display = '';
+            if (imgEl.nextElementSibling) imgEl.nextElementSibling.style.display = 'none';
+          }
+          const card = imgEl.closest('.game-card');
+          if (card?.querySelector('.game-title')) card.querySelector('.game-title').textContent = game.title;
+          if (card?.querySelector('.year-tag')) card.querySelector('.year-tag').textContent = String(game.releaseYear);
+        }
+      }
 
-        if (meta.directArtUrl) {
-          const ok = await probeImageFast(meta.directArtUrl, 4000);
+      async function resolveGameArtParallel(game, imgEl, gen) {
+        if (!game || game.customArtUrl || gen !== artProbeGeneration) return;
+        const cands = game.artCandidates || [];
+        for (let i = 0; i < cands.length; i++) {
+          if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
+          const c = cands[i];
+          const ok = await probeImageFast(c.url, 8000);
+          if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
           if (ok) {
-            return {
-              artUrl: ok,
-              artSource: 'Curated',
-              year: game.year || meta.year
-            };
+            game.artIndex = i;
+            const actual = formatCanonicalTitle(c.dbName);
+            applyResolvedMetadataToCard(game, imgEl, c.url, actual, null);
+            await saveGameToDB(game);
+            return;
           }
         }
 
-        const noExt = game.fileName.replace(/\.[^.]+$/, '');
-        const exSan = noExt.replace(/[:/\\*?"<>|]/g, '_');
+        // Fuzzy GitHub repository tree fallback
+        if (window.RetroVaultScrapers && typeof window.RetroVaultScrapers.findFuzzyRepoBoxarts === 'function') {
+          const base = sanitizeArtName(cleanGameTitle(game.filename));
+          const allBases = [...new Set([base, game.title, ...resolveAliasBases(game.filename, extractInternalHeaderTitle(game.romBytes, game.core))].filter(Boolean))];
+          const fuzzyMatches = await window.RetroVaultScrapers.findFuzzyRepoBoxarts(game.repo, allBases, scraperSettings.preferredRegion);
+          for (const m of fuzzyMatches) {
+            if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
+            if (await probeImageFast(m.url, 8000)) {
+              const actual = formatCanonicalTitle(m.dbName);
+              applyResolvedMetadataToCard(game, imgEl, m.url, actual, null);
+              await saveGameToDB(game);
+              return;
+            }
+          }
+        }
 
-        const candidates = scrapers
-          ? scrapers.buildRegionOrderedLibretroCandidates({
+        // TheGamesDB Scraper (Keyless or optional API key)
+        if (scraperSettings.enableTheGamesDb && window.RetroVaultScrapers?.queryTheGamesDbAll) {
+          const tgdbList = await window.RetroVaultScrapers.queryTheGamesDbAll(game, scraperSettings);
+          if (gen !== artProbeGeneration || !libraryMap.has(game.id)) return;
+          const front = tgdbList.find((item) => item.source.includes('Front')) || tgdbList[0];
+          if (front && front.artUrl && await probeImageFast(front.artUrl, 9000)) {
+            applyResolvedMetadataToCard(game, imgEl, front.artUrl, front.title, null);
+            await saveGameToDB(game);
+            return;
+          }
+        }
+
+        if (imgEl && imgEl.isConnected) {
+          imgEl.style.display = 'none';
+          if (imgEl.nextElementSibling) imgEl.nextElementSibling.style.display = 'flex';
+        }
+      }
+
+      async function openChooseArtModal(game) {
+        if (!game || !chooseArtModal || !chooseArtGrid) return;
+        targetArtGameId = game.id;
+        chooseArtGeneration++;
+        const gen = chooseArtGeneration;
+        const activeGameId = game.id;
+        const isModalStale = () => gen !== chooseArtGeneration || targetArtGameId !== activeGameId || !chooseArtModal.classList.contains('active');
+
+        chooseArtModalTitle.textContent = `Choose Art — ${game.title}`;
+        chooseArtStatus.textContent = 'Searching Libretro (Boxarts, Titles, Snaps, Fuzzy Index) & TheGamesDB...';
+        chooseArtGrid.innerHTML = '';
+        chooseArtModal.classList.add('active');
+
+        const seenUrls = new Set();
+        let foundCount = 0;
+
+        const appendChoice = (url, sourceLabel, displayName) => {
+          if (!url || seenUrls.has(url) || isModalStale()) return;
+          seenUrls.add(url);
+          foundCount++;
+          chooseArtStatus.textContent = `${foundCount} image(s) found — click one to apply`;
+
+          const card = document.createElement('div');
+          card.className = 'art-choice-card';
+          card.innerHTML = `
+            <div class="art-choice-thumb"><img src="${escapeHtml(url)}" alt="${escapeHtml(displayName || game.title)}" loading="lazy" /></div>
+            <span class="art-choice-source">${escapeHtml(sourceLabel)}</span>
+            <span class="art-choice-name">${escapeHtml(displayName || game.title)}</span>
+          `;
+          card.addEventListener('click', async () => {
+            if (isModalStale()) return;
+            game.customArtUrl = null;
+            game.resolvedArtUrl = url;
+            await saveGameToDB(game);
+            chooseArtGeneration++;
+            targetArtGameId = null;
+            chooseArtGrid.innerHTML = '';
+            chooseArtModal.classList.remove('active');
+            renderGrid();
+            showVaultFeedback(`Applied ${sourceLabel} art to ${game.title}.`);
+          });
+          chooseArtGrid.appendChild(card);
+        };
+
+        if (game.customArtUrl) appendChoice(game.customArtUrl, 'Custom Upload', 'Current Custom Art');
+        if (game.resolvedArtUrl) appendChoice(game.resolvedArtUrl, 'Active Cover', game.title);
+
+        const allRegions = ['USA', 'Europe', 'Japan', 'World'];
+        const orderedRegions = [scraperSettings.preferredRegion, ...allRegions.filter((r) => r !== scraperSettings.preferredRegion)];
+        const noExt = stripRomExt(game.filename);
+        const exSan = sanitizeArtName(noExt);
+        const base = sanitizeArtName(cleanGameTitle(game.filename));
+        const nk = normalizeLookupKey(stripTagsAndExt(game.filename));
+        const extraExact = [...(ART_ALIASES[nk] || [])];
+        for (const k of swapRomanArabicKeys(nk)) {
+          if (ART_ALIASES[k]) extraExact.push(...ART_ALIASES[k]);
+        }
+        const allBases = [...new Set([base, game.title, ...resolveAliasBases(game.filename, extractInternalHeaderTitle(game.romBytes, game.core))].filter(Boolean))];
+
+        const probeTasks = [];
+        const seenProbeUrl = new Set();
+        const queueCandidate = (url, source, name) => {
+          if (!url || seenProbeUrl.has(url)) return;
+          seenProbeUrl.add(url);
+          probeTasks.push({ url, source, name });
+        };
+
+        // 1. Regional Boxarts across Libretro
+        if (window.RetroVaultScrapers?.buildRegionOrderedLibretroCandidates) {
+          for (const reg of orderedRegions) {
+            const cands = window.RetroVaultScrapers.buildRegionOrderedLibretroCandidates({
               noExt,
               exSan,
-              base: meta.formattedBases[0] || meta.title,
-              allBases: meta.formattedBases,
-              extraExact: [],
-              directArtUrls: (window.RETRO_GAMES_DB && window.RETRO_GAMES_DB.DIRECT_ART_URLS) || {},
-              nk: meta.normalizedKey,
-              repo,
-              preferredRegion: scraperSettings.preferredRegion,
-              swapRomanArabicKeys
-            })
-          : [];
-
-        for (let i = 0; i < candidates.length; i += 6) {
-          const batch = candidates.slice(i, i + 6);
-          const results = await Promise.all(
-            batch.map(async (c) => {
-              const valid = await probeImageFast(c.url, 3800);
-              return valid ? { artUrl: valid, artSource: c.source } : null;
-            })
-          );
-          const hit = results.find(Boolean);
-          if (hit) {
-            return {
-              artUrl: hit.artUrl,
-              artSource: hit.artSource,
-              year: game.year || meta.year
-            };
-          }
-        }
-
-        if (scrapers && repo) {
-          const fuzzyMatches = await scrapers.findFuzzyRepoBoxarts(
-            repo,
-            meta.candidateTitles,
-            scraperSettings.preferredRegion
-          );
-          for (const fm of fuzzyMatches.slice(0, 4)) {
-            const valid = await probeImageFast(fm.url, 4000);
-            if (valid) {
-              return {
-                artUrl: valid,
-                artSource: fm.source || 'Libretro Index',
-                year: game.year || meta.year
-              };
+              base,
+              allBases,
+              extraExact,
+              directArtUrls: DIRECT_ART_URLS,
+              nk,
+              repo: game.repo,
+              preferredRegion: reg,
+              swapRomanArabicKeys,
+              formatCanonicalTitle
+            });
+            for (const c of cands.slice(0, 7)) {
+              queueCandidate(c.url, `Boxart (${reg})`, c.dbName);
             }
           }
         }
 
-        // Keyless / Optional API TheGamesDB Fallback
-        if (scrapers && scraperSettings.enableTheGamesDb) {
-          const tgdbList = await scrapers.queryTheGamesDbAll(
-            { ...game, title: meta.title, candidateTitles: meta.candidateTitles },
-            scraperSettings
-          );
-          for (const item of tgdbList) {
-            const valid = await probeImageFast(item.artUrl, 5000);
-            if (valid) {
-              return {
-                artUrl: valid,
-                artSource: item.source || 'TheGamesDB',
-                year: game.year || meta.year
-              };
-            }
-          }
-        }
-
-        // Rate-Limit-Safe LaunchBox Front Box Art Fallback
-        if (scrapers && scraperSettings.enableLaunchBox) {
-          const lbList = await scrapers.queryLaunchBoxFrontBox(
-            { ...game, title: meta.title },
-            scraperSettings
-          );
-          for (const item of lbList) {
-            const valid = await probeImageFast(item.artUrl, 5000);
-            if (valid) {
-              return {
-                artUrl: valid,
-                artSource: item.source || 'LaunchBox (Front)',
-                year: game.year || meta.year
-              };
-            }
-          }
-        }
-
-        return {
-          artUrl: null,
-          artSource: 'Fallback',
-          year: game.year || meta.year
+        // 2. Libretro Title Screens & Gameplay Snaps across regions
+        const extraRegionTags = {
+          USA: ['(USA)', '(USA, Europe)', '(World)'],
+          Europe: ['(Europe)', '(USA, Europe)', '(World)'],
+          Japan: ['(Japan)', '(Japan, Korea)', '(Japan, USA)'],
+          World: ['(World)', '(USA, Europe)']
         };
-      }
-
-      // ---------- Fallback SVG Cartridge / Box Generator ----------
-      function buildFallbackCoverSvg(title, systemId) {
-        const palettes = {
-          NES: ['#dc2626', '#7f1d1d'],
-          SNES: ['#7c3aed', '#3b0764'],
-          GB: ['#65a30d', '#1a2e05'],
-          GBC: ['#0284c7', '#082f49'],
-          GBA: ['#4f46e5', '#1e1b4b'],
-          Genesis: ['#2563eb', '#172554']
-        };
-        const [c1, c2] = palettes[systemId] || ['#475569', '#0f172a'];
-        const safeTitle = String(title || 'Unknown ROM')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;');
-        const words = safeTitle.split(/\s+/);
-        const lines = [];
-        let line = '';
-        for (const w of words) {
-          if ((line + ' ' + w).trim().length > 18 && line) {
-            lines.push(line);
-            line = w;
-          } else {
-            line = (line + ' ' + w).trim();
+        for (const reg of orderedRegions) {
+          const tags = extraRegionTags[reg] || [`(${reg})`];
+          for (const b of allBases.slice(0, 2)) {
+            for (const tag of tags) {
+              const variantName = `${b} ${tag}`;
+              const enc = encodeURIComponent(variantName);
+              queueCandidate(
+                `https://raw.githubusercontent.com/libretro-thumbnails/${game.repo}/master/Named_Titles/${enc}.png`,
+                `Title Screen (${reg})`,
+                variantName
+              );
+              queueCandidate(
+                `https://raw.githubusercontent.com/libretro-thumbnails/${game.repo}/master/Named_Snaps/${enc}.png`,
+                `Screenshot (${reg})`,
+                variantName
+              );
+            }
           }
         }
-        if (line) lines.push(line);
-        const displayLines = lines.slice(0, 4);
 
-        const textSvg = displayLines
-          .map(
-            (l, idx) =>
-              `<text x="150" y="${195 + idx * 26}" text-anchor="middle" fill="#ffffff" font-family="Inter, sans-serif" font-weight="800" font-size="19">${l}</text>`
-          )
-          .join('');
+        // 3. GitHub Repository Tree Fuzzy Match
+        const fuzzyPromise = (window.RetroVaultScrapers?.findFuzzyRepoBoxarts)
+          ? window.RetroVaultScrapers.findFuzzyRepoBoxarts(game.repo, allBases, scraperSettings.preferredRegion)
+          : Promise.resolve([]);
 
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400" viewBox="0 0 300 400">
-          <defs>
-            <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="${c1}"/>
-              <stop offset="100%" stop-color="${c2}"/>
-            </linearGradient>
-          </defs>
-          <rect width="300" height="400" rx="14" fill="url(#bg)"/>
-          <rect x="16" y="16" width="268" height="368" rx="10" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="2"/>
-          <rect x="28" y="32" width="94" height="26" rx="6" fill="rgba(0,0,0,0.45)"/>
-          <text x="75" y="49" text-anchor="middle" fill="#f8fafc" font-family="JetBrains Mono, monospace" font-weight="700" font-size="12">${systemId}</text>
-          ${textSvg}
-          <text x="150" y="356" text-anchor="middle" fill="rgba(255,255,255,0.55)" font-family="JetBrains Mono, monospace" font-size="10">RETROVAULT ARCHIVE</text>
-        </svg>`;
+        // 4. TheGamesDB
+        const tgdbPromise = (scraperSettings.enableTheGamesDb && window.RetroVaultScrapers?.queryTheGamesDbAll)
+          ? window.RetroVaultScrapers.queryTheGamesDbAll({ ...game, candidateTitles: allBases }, scraperSettings)
+          : Promise.resolve([]);
 
-        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-      }
+        await Promise.all([
+          Promise.all(probeTasks.map(async (item) => {
+            if (isModalStale()) return;
+            if (await probeImageFast(item.url, 7000, true, isModalStale)) {
+              appendChoice(item.url, item.source, item.name);
+            }
+          })),
+          fuzzyPromise.then(async (fuzzyList) => {
+            for (const item of (fuzzyList || [])) {
+              if (isModalStale()) return;
+              if (!item?.url || seenProbeUrl.has(item.url)) continue;
+              seenProbeUrl.add(item.url);
+              if (await probeImageFast(item.url, 7500, true, isModalStale)) {
+                appendChoice(item.url, item.source || 'Libretro Index', item.dbName);
+              }
+            }
+          }),
+          tgdbPromise.then(async (tgdbList) => {
+            for (const item of (tgdbList || [])) {
+              if (isModalStale()) return;
+              if (item?.artUrl) {
+                if (await probeImageFast(item.artUrl, 8500, true, isModalStale)) {
+                  appendChoice(item.artUrl, item.source, item.title);
+                }
+              }
+            }
+          })
+        ]);
 
-      // ---------- Application State ----------
-      let library = [];
-      let activeSystemFilter = 'all';
-      let searchQuery = '';
-      let sortMode = 'title-asc';
-      let activeModalGameId = null;
-      let targetArtGameId = null;
-      let artModalGeneration = 0;
-
-      // ---------- DOM References ----------
-      const romFileInput = document.getElementById('romFileInput');
-      const dropZone = document.getElementById('dropZone');
-      const emptyState = document.getElementById('emptyState');
-      const gameGrid = document.getElementById('gameGrid');
-      const systemNav = document.getElementById('systemNav');
-      const activeSystemLabel = document.getElementById('activeSystemLabel');
-      const libraryStats = document.getElementById('libraryStats');
-      const searchInput = document.getElementById('searchInput');
-      const sortSelect = document.getElementById('sortSelect');
-      const perfProfileSelect = document.getElementById('perfProfileSelect');
-      const clearLibraryBtn = document.getElementById('clearLibraryBtn');
-      const exportVaultBtn = document.getElementById('exportVaultBtn');
-      const importVaultInput = document.getElementById('importVaultInput');
-      const cacheCoresBtn = document.getElementById('cacheCoresBtn');
-      const offlineStatusBadge = document.getElementById('offlineStatusBadge');
-
-      // Emulator Modal DOM
-      const emulatorModal = document.getElementById('emulatorModal');
-      const modalSystemBadge = document.getElementById('modalSystemBadge');
-      const modalGameTitle = document.getElementById('modalGameTitle');
-      const toggleFavoriteModalBtn = document.getElementById('toggleFavoriteModalBtn');
-      const closeEmulatorBtn = document.getElementById('closeEmulatorBtn');
-      const emulatorStage = document.getElementById('emulatorStage');
-
-      // Choose Art Modal DOM
-      const chooseArtModal = document.getElementById('chooseArtModal');
-      const chooseArtTitle = document.getElementById('chooseArtTitle');
-      const chooseArtSubtitle = document.getElementById('chooseArtSubtitle');
-      const chooseArtGrid = document.getElementById('chooseArtGrid');
-      const closeChooseArtBtn = document.getElementById('closeChooseArtBtn');
-      const customArtFileInput = document.getElementById('customArtFileInput');
-
-      // Settings Modal DOM
-      const settingsBtn = document.getElementById('settingsBtn');
-      const settingsModal = document.getElementById('settingsModal');
-      const closeSettingsBtn = document.getElementById('closeSettingsBtn');
-      const saveSettingsBtn = document.getElementById('saveSettingsBtn');
-      const rescrapeLibraryBtn = document.getElementById('rescrapeLibraryBtn');
-      const preferredRegionSelect = document.getElementById('preferredRegionSelect');
-      const enableTheGamesDbChk = document.getElementById('enableTheGamesDbChk');
-      const tgdbApiKeyInput = document.getElementById('tgdbApiKeyInput');
-      const enableLaunchBoxChk = document.getElementById('enableLaunchBoxChk');
-
-      // ---------- Toast Notifications ----------
-      function showToast(message, type = 'info') {
-        const container = document.getElementById('toastContainer');
-        const el = document.createElement('div');
-        el.className = `toast toast-${type}`;
-        el.textContent = message;
-        container.appendChild(el);
-        setTimeout(() => {
-          el.classList.add('fade-out');
-          setTimeout(() => el.remove(), 300);
-        }, 3200);
-      }
-
-      // ---------- System Navigation & Counts ----------
-      function renderSystemSidebar() {
-        const existingDynamic = systemNav.querySelectorAll('.nav-item[data-dynamic="1"]');
-        existingDynamic.forEach((n) => n.remove());
-
-        const counts = { all: library.length, favorites: 0 };
-        SYSTEM_ORDER.forEach((s) => (counts[s] = 0));
-
-        for (const g of library) {
-          if (g.favorite) counts.favorites++;
-          if (counts[g.system] !== undefined) counts[g.system]++;
-        }
-
-        document.getElementById('count-all').textContent = counts.all;
-        document.getElementById('count-favorites').textContent = counts.favorites;
-
-        SYSTEM_ORDER.forEach((sysId) => {
-          if (counts[sysId] > 0) {
-            const sys = SYSTEMS[sysId];
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'nav-item' + (activeSystemFilter === sysId ? ' active' : '');
-            btn.dataset.system = sysId;
-            btn.dataset.dynamic = '1';
-            btn.innerHTML = `<span>${sys.name}</span><span class="count">${counts[sysId]}</span>`;
-            systemNav.appendChild(btn);
-          }
-        });
-
-        systemNav.querySelectorAll('.nav-item').forEach((btn) => {
-          btn.classList.toggle('active', btn.dataset.system === activeSystemFilter);
-        });
-
-        if (activeSystemFilter === 'all') {
-          activeSystemLabel.textContent = 'All Games';
-        } else if (activeSystemFilter === 'favorites') {
-          activeSystemLabel.textContent = 'Favorites';
-        } else {
-          activeSystemLabel.textContent = SYSTEMS[activeSystemFilter]?.fullName || activeSystemFilter;
+        if (!isModalStale()) {
+          chooseArtStatus.textContent = foundCount > 0
+            ? `${foundCount} image(s) available — click one to apply`
+            : 'No online images found. Click "Upload Custom File" to pick a local image.';
         }
       }
 
-      systemNav.addEventListener('click', (e) => {
-        const btn = e.target.closest('.nav-item');
-        if (!btn) return;
-        activeSystemFilter = btn.dataset.system;
-        renderSystemSidebar();
-        renderLibraryGrid();
+      $('closeChooseArtModalBtn')?.addEventListener('click', () => {
+        chooseArtGeneration++;
+        targetArtGameId = null;
+        chooseArtGrid.innerHTML = '';
+        chooseArtModal.classList.remove('active');
+      });
+      $('uploadCustomArtFromModalBtn')?.addEventListener('click', () => {
+        artInput.click();
       });
 
-      // ---------- Library Filtering, Sorting & Rendering ----------
-      function getFilteredSortedGames() {
-        const q = searchQuery.trim().toLowerCase();
-        const filtered = library.filter((g) => {
-          if (activeSystemFilter === 'favorites' && !g.favorite) return false;
-          if (activeSystemFilter !== 'all' && activeSystemFilter !== 'favorites' && g.system !== activeSystemFilter) {
-            return false;
-          }
-          if (q && !g.title.toLowerCase().includes(q) && !g.fileName.toLowerCase().includes(q)) {
-            return false;
-          }
-          return true;
-        });
+      $('scanBtn').addEventListener('click', () => romInput.click());
+      romInput.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []).filter((f) => Boolean(SYSTEMS[f.name.split('.').pop().toLowerCase()]));
+        if (!files.length) { romInput.value = ''; return; }
+        const stamp = Date.now();
+        const parsed = await Promise.all(files.map(async (f, idx) => {
+          const sys = SYSTEMS[f.name.split('.').pop().toLowerCase()], bytes = new Uint8Array(await f.arrayBuffer());
+          const exIdx = library.findIndex((g) => g.filename === f.name && g.system === sys.label), ex = exIdx >= 0 ? library[exIdx] : null;
+          const initialTitle = formatCanonicalTitle(f.name) || ex?.matchedTitle || stripRomExt(f.name);
+          const gObj = { id: ex ? ex.id : generateId(), filename: f.name, title: initialTitle, matchedTitle: initialTitle, resolvedArtUrl: null, system: sys.label, core: sys.core, repo: sys.repo, ratioClass: sys.ratioClass, romBytes: bytes, artCandidates: buildArtCandidates(f.name, sys.repo, extractInternalHeaderTitle(bytes, sys.core)), artIndex: 0, customArtUrl: ex?.customArtUrl || null, addedAt: stamp + idx, releaseYear: null, favorite: Boolean(ex?.favorite) };
+          gObj.releaseYear = resolveReleaseYear(gObj, true); return { exIdx, ex, gObj };
+        }));
+        const toSave = [];
+        for (const { exIdx, ex, gObj } of parsed) { if (ex) library[exIdx] = gObj; else library.push(gObj); libraryMap.set(gObj.id, gObj); toSave.push(gObj); }
+        await saveGamesBatchToDB(toSave); romInput.value = ''; renderSystems(); renderGrid();
+      });
 
-        filtered.sort((a, b) => {
-          if (sortMode === 'title-asc') return a.title.localeCompare(b.title);
-          if (sortMode === 'title-desc') return b.title.localeCompare(a.title);
-          if (sortMode === 'system') return a.system.localeCompare(b.system) || a.title.localeCompare(b.title);
-          if (sortMode === 'recent') return (b.addedAt || 0) - (a.addedAt || 0);
-          return 0;
-        });
+      artInput.addEventListener('change', (e) => {
+        const f = e.target.files?.[0]; if (!f || !targetArtGameId) return;
+        const r = new FileReader(); r.onload = async (ev) => {
+          const g = libraryMap.get(targetArtGameId);
+          if (g) {
+            g.customArtUrl = ev.target.result;
+            await saveGameToDB(g);
+            if (chooseArtModal) {
+              chooseArtGeneration++;
+              targetArtGameId = null;
+              chooseArtGrid.innerHTML = '';
+              chooseArtModal.classList.remove('active');
+            }
+            renderGrid();
+          }
+          artInput.value = '';
+        };
+        r.readAsDataURL(f);
+      });
 
-        return filtered;
+      systemList.addEventListener('click', (e) => { const it = e.target.closest('.nav-item'); if (it) { activeFilter = it.dataset.sys; renderSystems(); renderGrid(); } });
+      sortSelect.addEventListener('change', (e) => { activeSort = VALID_SORTS.has(e.target.value) ? e.target.value : 'az'; try { localStorage.setItem(SORT_PREF_KEY, activeSort); } catch (err) {} renderGrid(); });
+      $('perfSelect').addEventListener('change', () => { if (activeGame && emulatorOverlay.classList.contains('active')) launchGame(activeGame); });
+
+      function sortLibraryItems(items) {
+        const s = [...items];
+        if (activeSort === 'za') s.sort((a, b) => b.title.localeCompare(a.title, undefined, { numeric: true, sensitivity: 'base' }));
+        else if (activeSort === 'favorites') s.sort((a, b) => (Number(Boolean(b.favorite)) - Number(Boolean(a.favorite))) || compareTitlesWithSequelOrder(a.title, b.title));
+        else if (activeSort === 'release_asc') s.sort((a, b) => (resolveReleaseYear(a) - resolveReleaseYear(b)) || compareTitlesWithSequelOrder(a.title, b.title));
+        else if (activeSort === 'release_desc') s.sort((a, b) => (resolveReleaseYear(b) - resolveReleaseYear(a)) || compareTitlesWithSequelOrder(b.title, a.title));
+        else if (activeSort === 'system') s.sort((a, b) => a.system.localeCompare(b.system) || compareTitlesWithSequelOrder(a.title, b.title));
+        else if (activeSort === 'recent') s.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+        else s.sort((a, b) => compareTitlesWithSequelOrder(a.title, b.title));
+        return s;
       }
 
-      function renderLibraryGrid() {
-        const visible = getFilteredSortedGames();
-        libraryStats.textContent = `(${library.length} ROM${library.length === 1 ? '' : 's'})`;
-
-        if (library.length === 0) {
-          emptyState.classList.remove('hidden');
-          gameGrid.classList.add('hidden');
-          gameGrid.innerHTML = '';
-          return;
-        }
-
-        emptyState.classList.add('hidden');
-        gameGrid.classList.remove('hidden');
-        gameGrid.innerHTML = '';
-
-        if (visible.length === 0) {
-          gameGrid.innerHTML = `<div class="no-matches">No games match your current filter or search query.</div>`;
-          return;
-        }
-
-        const fragment = document.createDocumentFragment();
-        for (const game of visible) {
-          const card = document.createElement('article');
-          card.className = 'game-card';
-          card.dataset.id = game.id;
-
-          const coverSrc = game.artUrl || buildFallbackCoverSvg(game.title, game.system);
-          const yearLabel = game.year ? `<span class="meta-year">${game.year}</span>` : '';
-
-          card.innerHTML = `
-            <div class="cover-wrap">
-              <img src="${coverSrc}" alt="${game.title} cover art" loading="lazy" />
-              <span class="badge-system">${game.system}</span>
-              <button class="fav-btn ${game.favorite ? 'is-fav' : ''}" type="button" data-action="fav" title="Toggle Favorite">
-                ${game.favorite ? '★' : '☆'}
-              </button>
-              <div class="card-overlay">
-                <button class="btn btn-primary btn-play" type="button" data-action="play">
-                  ▶ Play Now
-                </button>
-                <div class="overlay-secondary">
-                  <button class="btn btn-secondary btn-xs" type="button" data-action="art">Choose Art</button>
-                  <button class="btn btn-danger-ghost btn-xs" type="button" data-action="delete" title="Remove ROM">✕</button>
-                </div>
-              </div>
-            </div>
-            <div class="card-body">
-              <h3 class="card-title" title="${game.title}">${game.title}</h3>
-              <div class="card-meta">
-                <span>${SYSTEMS[game.system]?.name || game.system}</span>
-                ${yearLabel}
-              </div>
-            </div>
-          `;
-
-          const imgEl = card.querySelector('img');
-          imgEl.onerror = () => {
-            imgEl.onerror = null;
-            imgEl.src = buildFallbackCoverSvg(game.title, game.system);
-          };
-
-          fragment.appendChild(card);
-        }
-
-        gameGrid.appendChild(fragment);
+      function renderSystems() {
+        const counts = Object.create(null); let favs = 0;
+        for (const g of library) { counts[g.system] = (counts[g.system] || 0) + 1; if (g.favorite) favs++; }
+        systemList.innerHTML = [
+          `<div class="nav-item ${activeFilter === 'ALL' ? 'active' : ''}" data-sys="ALL"><span>All Games</span><span class="count-pill">${library.length}</span></div>`,
+          `<div class="nav-item ${activeFilter === 'FAV' ? 'active' : ''}" data-sys="FAV"><span class="fav-nav-label"><span class="fav-star-inline">&#9733;</span>Favorites</span><span class="count-pill">${favs}</span></div>`,
+          ...Object.keys(counts).sort().map((sys) => `<div class="nav-item ${activeFilter === sys ? 'active' : ''}" data-sys="${escapeHtml(sys)}"><span>${escapeHtml(sys)}</span><span class="count-pill">${counts[sys]}</span></div>`)
+        ].join('');
       }
 
       gameGrid.addEventListener('click', async (e) => {
-        const card = e.target.closest('.game-card');
-        if (!card) return;
-        const game = library.find((g) => g.id === card.dataset.id);
-        if (!game) return;
+        const fb = e.target.closest('.game-fav-btn'); if (fb) { e.stopPropagation(); const g = libraryMap.get(fb.dataset.favId); if (g) { g.favorite = !g.favorite; await saveGameToDB(g); renderSystems(); renderGrid(); } return; }
+        const db = e.target.closest('.game-delete-btn'); if (db) { e.stopPropagation(); const id = db.dataset.delId, idx = library.findIndex((g) => g.id === id); if (idx >= 0) { library.splice(idx, 1); libraryMap.delete(id); await deleteGameFromDB(id); renderSystems(); renderGrid(); } return; }
+        const ab = e.target.closest('.art-upload-btn'); if (ab) { e.stopPropagation(); const g = libraryMap.get(ab.dataset.artId); if (g) openChooseArtModal(g); return; }
+        const card = e.target.closest('.game-card'); if (card) { const g = libraryMap.get(card.dataset.id); if (g) launchGame(g); }
+      });
 
-        const actionBtn = e.target.closest('[data-action]');
-        const action = actionBtn ? actionBtn.dataset.action : 'play';
+      function renderGrid() {
+        artProbeGeneration++;
+        const gen = artProbeGeneration;
+        probeQueue.length = 0;
+        if (activeFilter !== 'ALL' && activeFilter !== 'FAV' && !library.some((g) => g.system === activeFilter)) activeFilter = 'ALL';
+        const filtered = activeFilter === 'ALL' ? library : (activeFilter === 'FAV' ? library.filter((g) => g.favorite) : library.filter((g) => g.system === activeFilter));
+        const items = sortLibraryItems(filtered);
+        folderLabel.textContent = library.length === 0 ? 'No ROMs loaded' : (activeFilter === 'ALL' ? 'All Games (Saved)' : (activeFilter === 'FAV' ? 'Favorites' : activeFilter));
+        romCountLabel.textContent = `(${items.length} ROM${items.length === 1 ? '' : 's'})`;
+        if (!items.length) {
+          emptyState.style.display = 'flex';
+          emptyState.querySelector('h2').textContent = (library.length > 0 && activeFilter === 'FAV') ? 'No Favorites Yet' : 'Load Your ROMs';
+          emptyState.querySelector('p').innerHTML = (library.length > 0 && activeFilter === 'FAV') ? 'Hover over any game card and click the <strong>&#9733;</strong> star in the top-left corner to add it to your Favorites.' : 'Click <strong>Select ROM Files</strong> to import your games, or click <strong>Import Vault</strong> in the top right to restore a saved <code>.retrovault</code> file.';
+          gameGrid.innerHTML = ''; return;
+        }
+        emptyState.style.display = 'none';
+        gameGrid.innerHTML = items.map((g) => {
+          const readyImg = g.customArtUrl || g.resolvedArtUrl || '';
+          const ratio = g.ratioClass || SYSTEM_RATIO_BY_LABEL[g.system] || 'ratio-nes', st = escapeHtml(g.title), ss = escapeHtml(g.system), sid = escapeHtml(g.id), fav = Boolean(g.favorite);
+          return `<article class="game-card" data-id="${sid}"><div class="cover-art ${ratio}"><img ${readyImg ? `src="${escapeHtml(readyImg)}"` : ''} alt="${st}" data-game-id="${sid}" class="scraped-img" style="${readyImg ? '' : 'display:none;'}" loading="lazy" /><div class="cartridge-graphic" style="${readyImg ? 'display:none;' : 'display:flex;'}"><div class="cartridge-grip"></div><div class="cartridge-label">${ss}</div></div><button type="button" class="game-fav-btn ${fav ? 'is-fav' : ''}" data-fav-id="${sid}">${fav ? '&#9733;' : '&#9734;'}</button><button type="button" class="game-delete-btn" data-del-id="${sid}">&times;</button><button type="button" class="art-upload-btn" data-art-id="${sid}">Choose Art</button></div><div class="card-body"><h2 class="game-title">${st}</h2><div class="game-meta"><span class="system-tag">${ss}</span><span class="year-tag">${resolveReleaseYear(g)}</span></div></div></article>`;
+        }).join('');
 
-        if (action === 'play') {
-          launchEmulator(game);
-        } else if (action === 'fav') {
-          game.favorite = !game.favorite;
-          await dbPutGame(game);
-          renderSystemSidebar();
-          renderLibraryGrid();
-        } else if (action === 'art') {
-          openChooseArtModal(game);
-        } else if (action === 'delete') {
-          await dbDeleteGame(game.id);
-          library = library.filter((g) => g.id !== game.id);
-          renderSystemSidebar();
-          renderLibraryGrid();
-          showToast(`Removed "${game.title}"`, 'info');
+        gameGrid.querySelectorAll('.scraped-img').forEach((img) => {
+          const g = libraryMap.get(img.dataset.gameId);
+          if (!g || g.customArtUrl) return;
+          if (g.resolvedArtUrl) {
+            img.onerror = () => {
+              g.resolvedArtUrl = null;
+              resolveGameArtParallel(g, img, gen);
+            };
+          } else {
+            resolveGameArtParallel(g, img, gen);
+          }
+        });
+      }
+
+      function setBootStatus(msg, isError = false) {
+        if (!isError) lastBootStage = msg;
+        if (bootConsole && bootStatusText) {
+          bootConsole.style.display = 'flex';
+          bootStatusText.textContent = msg;
+          bootStatusText.style.color = isError ? '#f87171' : '#60a5fa';
+        }
+      }
+      function hideBootStatus() { if (bootConsole) bootConsole.style.display = 'none'; }
+
+      function getPerfDefaultOptions() {
+        const mode = $('perfSelect')?.value || 'stock';
+        const base = { rewindEnabled: 'disabled', vsync: 'disabled' };
+        if (mode === 'auto1') return { ...base, frameskip: 'auto', 'frameskip-max': '1' };
+        if (mode === 'chromebook') return { ...base, frameskip: '1', 'audio-latency': '128' };
+        return base;
+      }
+
+      window.addEventListener('error', (ev) => {
+        if (activeGame && bootConsole && bootConsole.style.display !== 'none') {
+          clearTimeout(bootWatchdogTimer);
+          setBootStatus(`Runtime Error (${lastBootStage}): ${ev.message || 'Unknown script error'}`, true);
+        }
+      });
+      window.addEventListener('unhandledrejection', (ev) => {
+        if (activeGame && bootConsole && bootConsole.style.display !== 'none') {
+          clearTimeout(bootWatchdogTimer);
+          const msg = ev.reason?.message || String(ev.reason || 'Unknown async error');
+          setBootStatus(`Async Error (${lastBootStage}): ${msg}`, true);
         }
       });
 
-      // ---------- ROM File Ingestion (.zip & direct ROMs) ----------
-      async function detectSystemAndBuffer(file) {
-        const lowerName = file.name.toLowerCase();
-        const ext = lowerName.split('.').pop();
+      const nativeFetch = window.fetch ? window.fetch.bind(window) : null;
+      const nativeXhrOpen = XMLHttpRequest.prototype.open;
+      const nativeXhrSend = XMLHttpRequest.prototype.send;
+      const NativeWorker = window.Worker;
+      const nativeSetAttr = Element.prototype.setAttribute;
+      const nativeCreateEl = document.createElement.bind(document);
+      let activeEjsInterceptor = null;
 
-        if (EXT_TO_SYSTEM[ext]) {
-          const buf = await file.arrayBuffer();
-          return {
-            system: EXT_TO_SYSTEM[ext],
-            romName: file.name,
-            buffer: buf
+      function installDirectEjsHooks(interceptor) {
+        activeEjsInterceptor = interceptor;
+        if (nativeFetch) {
+          window.fetch = function(input, init) {
+            if (activeEjsInterceptor) {
+              const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+              const handled = activeEjsInterceptor.handleFetch(url);
+              if (handled) return handled;
+            }
+            return nativeFetch(input, init);
           };
         }
-
-        if (ext === 'zip' && window.JSZip) {
-          const zipBuf = await file.arrayBuffer();
-          const zip = await JSZip.loadAsync(zipBuf);
-          const entries = Object.values(zip.files).filter((f) => !f.dir);
-          for (const entry of entries) {
-            const innerExt = entry.name.toLowerCase().split('.').pop();
-            if (EXT_TO_SYSTEM[innerExt]) {
-              const innerBuf = await entry.async('arraybuffer');
-              const cleanEntryName = entry.name.split('/').pop();
-              return {
-                system: EXT_TO_SYSTEM[innerExt],
-                romName: cleanEntryName || file.name,
-                buffer: innerBuf
-              };
-            }
+        XMLHttpRequest.prototype.open = function(method, url) {
+          this.__rvAsset = activeEjsInterceptor ? activeEjsInterceptor.matchAsset(url) : null;
+          return nativeXhrOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function(body) {
+          if (this.__rvAsset) {
+            const entry = this.__rvAsset;
+            const rType = this.responseType;
+            setTimeout(() => {
+              Object.defineProperty(this, 'readyState', { value: 4 });
+              Object.defineProperty(this, 'status', { value: 200 });
+              if (rType === 'arraybuffer') {
+                Object.defineProperty(this, 'response', { value: entry.bytes.buffer.slice(entry.bytes.byteOffset, entry.bytes.byteOffset + entry.bytes.byteLength) });
+              } else if (rType === 'blob') {
+                Object.defineProperty(this, 'response', { value: new Blob([entry.bytes], { type: entry.type }) });
+              } else {
+                const txt = new TextDecoder().decode(entry.bytes);
+                Object.defineProperty(this, 'responseText', { value: txt });
+                Object.defineProperty(this, 'response', { value: rType === 'json' ? JSON.parse(txt) : txt });
+              }
+              if (typeof this.onreadystatechange === 'function') this.onreadystatechange();
+              if (typeof this.onload === 'function') this.onload();
+            }, 0);
+            return;
           }
+          return nativeXhrSend.apply(this, arguments);
+        };
+        if (NativeWorker) {
+          window.Worker = function(scriptURL, options) {
+            if (activeEjsInterceptor) {
+              const mappedUrl = activeEjsInterceptor.mapUrl(String(scriptURL || ''));
+              if (mappedUrl) {
+                setBootStatus('Starting worker: ' + String(scriptURL).split('/').pop() + '...');
+                return new NativeWorker(mappedUrl, options);
+              }
+            }
+            return new NativeWorker(scriptURL, options);
+          };
+          window.Worker.prototype = NativeWorker.prototype;
         }
-
-        return null;
-      }
-
-      async function ingestFiles(fileList) {
-        const files = Array.from(fileList || []);
-        if (!files.length) return;
-
-        let addedCount = 0;
-        const newlyAdded = [];
-
-        for (const file of files) {
-          try {
-            const detected = await detectSystemAndBuffer(file);
-            if (!detected) {
-              showToast(`Unsupported file: ${file.name}`, 'warn');
-              continue;
-            }
-
-            const meta = parseRomMetadata(detected.romName, detected.system);
-            const id = `${detected.system}:${normalizeKey(detected.romName)}:${detected.buffer.byteLength}`;
-            const existingIdx = library.findIndex((g) => g.id === id);
-
-            const gameObj = {
-              id,
-              title: meta.title,
-              fileName: detected.romName,
-              system: detected.system,
-              year: meta.year,
-              romData: detected.buffer,
-              artUrl: existingIdx >= 0 ? library[existingIdx].artUrl : null,
-              artSource: existingIdx >= 0 ? library[existingIdx].artSource : null,
-              customArt: existingIdx >= 0 ? library[existingIdx].customArt : false,
-              favorite: existingIdx >= 0 ? library[existingIdx].favorite : false,
-              addedAt: Date.now()
-            };
-
-            if (existingIdx >= 0) {
-              library[existingIdx] = gameObj;
-            } else {
-              library.push(gameObj);
-              newlyAdded.push(gameObj);
-            }
-            await dbPutGame(gameObj);
-            addedCount++;
-          } catch (err) {
-            console.error('Error importing ROM:', file.name, err);
-            showToast(`Failed to import ${file.name}`, 'error');
+        Element.prototype.setAttribute = function(n, v) {
+          if (activeEjsInterceptor && (n === 'src' || n === 'href') && typeof v === 'string') {
+            const mapped = activeEjsInterceptor.mapUrl(v);
+            if (mapped) v = mapped;
           }
-        }
-
-        if (addedCount > 0) {
-          renderSystemSidebar();
-          renderLibraryGrid();
-          showToast(`Imported ${addedCount} ROM${addedCount === 1 ? '' : 's'}`, 'success');
-
-          // Resolve cover art asynchronously without blocking UI
-          for (const g of newlyAdded) {
-            if (!g.customArt) {
-              resolveGameArtParallel(g).then(async (res) => {
-                if (res && res.artUrl) {
-                  g.artUrl = res.artUrl;
-                  g.artSource = res.artSource;
-                  if (res.year && !g.year) g.year = res.year;
-                  await dbPutGame(g);
-                  renderLibraryGrid();
+          return nativeSetAttr.call(this, n, v);
+        };
+        document.createElement = function(tag, opts) {
+          const el = nativeCreateEl(tag, opts);
+          const t = String(tag).toLowerCase();
+          if (activeEjsInterceptor && (t === 'script' || t === 'link')) {
+            const prop = t === 'script' ? 'src' : 'href';
+            const proto = t === 'script' ? HTMLScriptElement.prototype : HTMLLinkElement.prototype;
+            const d = Object.getOwnPropertyDescriptor(proto, prop);
+            if (d && d.set) {
+              Object.defineProperty(el, prop, {
+                configurable: true,
+                get() { return d.get.call(this); },
+                set(v) {
+                  const mapped = activeEjsInterceptor ? activeEjsInterceptor.mapUrl(v) : null;
+                  if (mapped) setBootStatus('Injecting cached ' + String(v).split('/').pop() + '...');
+                  d.set.call(this, mapped || v);
                 }
               });
             }
           }
+          return el;
+        };
+      }
+
+      function removeDirectEjsHooks() {
+        activeEjsInterceptor = null;
+        if (nativeFetch) window.fetch = nativeFetch;
+        XMLHttpRequest.prototype.open = nativeXhrOpen;
+        XMLHttpRequest.prototype.send = nativeXhrSend;
+        if (NativeWorker) window.Worker = NativeWorker;
+        Element.prototype.setAttribute = nativeSetAttr;
+        document.createElement = nativeCreateEl;
+      }
+
+      function ensureEjsStylesheet() {
+        const existing = document.getElementById('rv-cached-ejs-style');
+        if (offlineCoreTexts['emulator.min.css']) {
+          if (!existing) {
+            const st = document.createElement('style');
+            st.id = 'rv-cached-ejs-style';
+            st.textContent = offlineCoreTexts['emulator.min.css'];
+            document.head.appendChild(st);
+          }
+          return true;
+        }
+        return false;
+      }
+
+      function instantiateEjsNow() {
+        if (window.EJS_emulator) return;
+        if (typeof window.EmulatorJS === 'function') {
+          setBootStatus('Starting EmulatorJS instance...');
+          window.EJS_emulator = new window.EmulatorJS(window.EJS_player, {
+            system: window.EJS_core,
+            gameName: window.EJS_gameName,
+            gameUrl: window.EJS_gameUrl,
+            dataPath: window.EJS_pathtodata,
+            paths: window.EJS_paths,
+            startOnLoad: true,
+            threads: window.EJS_threads,
+            defaultOptions: window.EJS_defaultOptions,
+            onGameStart: window.EJS_onGameStart
+          });
         }
       }
 
-      romFileInput.addEventListener('change', (e) => {
-        ingestFiles(e.target.files);
-        romFileInput.value = '';
-      });
+      function launchGame(game) {
+        stopAllEmulators();
+        activeGame = game;
+        $('playingTitle').textContent = game.title;
+        emulatorOverlay.classList.add('active');
 
-      ['dragenter', 'dragover'].forEach((evt) => {
-        document.body.addEventListener(evt, (e) => {
-          e.preventDefault();
-          dropZone?.classList.add('drag-over');
-        });
-      });
+        const prefix = CORE_PREFIX_MAP[game.core] || game.core;
+        const stdKey = `${prefix}-wasm.data`, legKey = `${prefix}-legacy-wasm.data`, thrKey = `${prefix}-thread-wasm.data`;
+        const forceSingle = ($('perfSelect')?.value || 'stock') === 'single';
+        const canThread = !forceSingle && typeof SharedArrayBuffer !== 'undefined' && Boolean(offlineCoreBytes[thrKey]);
+        const chosenCoreKey = canThread ? thrKey : (offlineCoreBytes[stdKey] ? stdKey : (offlineCoreBytes[legKey] ? legKey : ''));
+        const hasOfflineEngine = Boolean(offlineCoreUrls['emulator.min.js']);
+        const isFullyOffline = Boolean(chosenCoreKey && hasOfflineEngine);
+        const cdnBase = 'https://cdn.emulatorjs.org/stable/data/';
 
-      ['dragleave', 'drop'].forEach((evt) => {
-        document.body.addEventListener(evt, (e) => {
-          e.preventDefault();
-          if (evt === 'drop') {
-            dropZone?.classList.remove('drag-over');
-            if (e.dataTransfer?.files?.length) {
-              ingestFiles(e.dataTransfer.files);
-            }
-          }
-        });
-      });
+        $('engineBadge').textContent = isFullyOffline ? 'EmulatorJS (Offline)' : (chosenCoreKey ? 'EmulatorJS (Hybrid)' : 'EmulatorJS (CDN)');
+        setBootStatus(isFullyOffline ? `Starting ${game.system} (${prefix}) from offline cache...` : `Loading ${game.system} (${prefix}) via EmulatorJS...`);
 
-      // ---------- Choose Cover Art Modal ----------
-      function closeChooseArtModal() {
-        artModalGeneration++;
-        targetArtGameId = null;
-        chooseArtGrid.innerHTML = '';
-        chooseArtModal.classList.add('hidden');
-      }
+        const hasFullEjsCss = ensureEjsStylesheet();
 
-      async function openChooseArtModal(game) {
-        const myGen = ++artModalGeneration;
-        const isModalStale = () => myGen !== artModalGeneration || targetArtGameId !== game.id;
-
-        targetArtGameId = game.id;
-        chooseArtTitle.textContent = `Choose Art — ${game.title}`;
-        chooseArtSubtitle.textContent = 'Scanning Libretro, TheGamesDB, and LaunchBox (Front Box Art)…';
-        chooseArtGrid.innerHTML = '';
-        chooseArtModal.classList.remove('hidden');
-
-        const seenUrls = new Set();
-        const appendChoice = (url, label, subLabel) => {
-          if (isModalStale() || !url || seenUrls.has(url)) return;
-          seenUrls.add(url);
-
-          const card = document.createElement('button');
-          card.type = 'button';
-          card.className = 'art-choice-card' + (game.artUrl === url ? ' selected' : '');
-          card.innerHTML = `
-            <img src="${url}" alt="${label}" loading="lazy" />
-            <div class="art-choice-meta">
-              <span class="art-choice-source">${label}</span>
-              <span class="art-choice-name" title="${subLabel}">${subLabel}</span>
-            </div>
-          `;
-          card.addEventListener('click', async () => {
-            if (isModalStale()) return;
-            game.artUrl = url;
-            game.artSource = label;
-            game.customArt = true;
-            await dbPutGame(game);
-            renderLibraryGrid();
-            closeChooseArtModal();
-            showToast(`Updated cover art for "${game.title}"`, 'success');
-          });
-          chooseArtGrid.appendChild(card);
-          chooseArtSubtitle.textContent = `${seenUrls.size} cover(s) available — click one to apply`;
+        const assetBytes = Object.create(null);
+        const assetUrls = Object.create(null);
+        const registerLogicalAsset = (logicalName, storageKey) => {
+          if (offlineCoreBytes[storageKey]) assetBytes[logicalName] = offlineCoreBytes[storageKey];
+          if (offlineCoreUrls[storageKey]) assetUrls[logicalName] = offlineCoreUrls[storageKey];
         };
 
-        if (game.artUrl) {
-          appendChoice(game.artUrl, game.artSource || 'Current Cover', game.title);
+        if (chosenCoreKey) {
+          registerLogicalAsset(stdKey, chosenCoreKey);
+          registerLogicalAsset(legKey, chosenCoreKey);
+          if (offlineCoreBytes[thrKey]) registerLogicalAsset(thrKey, thrKey);
+        }
+        for (const k of Object.keys(offlineCoreBytes)) {
+          if (!assetBytes[k]) registerLogicalAsset(k, k);
         }
 
-        const sys = SYSTEMS[game.system];
-        const repo = sys ? sys.repo : '';
-        const meta = parseRomMetadata(game.fileName, game.system);
-        const scrapers = window.RetroVaultScrapers;
-        const noExt = game.fileName.replace(/\.[^.]+$/, '');
-        const exSan = noExt.replace(/[:/\\*?"<>|]/g, '_');
+        const romBytes = new Uint8Array(game.romBytes || 0);
+        activeRomBlobUrl = URL.createObjectURL(new Blob([romBytes], { type: 'application/octet-stream' }));
+        assetBytes[activeRomBlobUrl] = { bytes: romBytes, type: 'application/octet-stream' };
 
-        const tasks = [];
-
-        // 1. Regional Libretro Boxarts + Title Screens + Gameplay Snaps
-        if (scrapers && repo) {
-          const candidates = scrapers.buildRegionOrderedLibretroCandidates({
-            noExt,
-            exSan,
-            base: meta.formattedBases[0] || meta.title,
-            allBases: meta.formattedBases,
-            extraExact: [],
-            directArtUrls: (window.RETRO_GAMES_DB && window.RETRO_GAMES_DB.DIRECT_ART_URLS) || {},
-            nk: meta.normalizedKey,
-            repo,
-            preferredRegion: scraperSettings.preferredRegion,
-            swapRomanArabicKeys
-          });
-
-          const extraMediaCandidates = [];
-          for (const b of meta.formattedBases.slice(0, 2)) {
-            for (const regTag of ['(USA)', '(Europe)', '(Japan)', '(World)']) {
-              const full = `${b} ${regTag}`;
-              extraMediaCandidates.push({
-                url: `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Titles/${encodeURIComponent(full)}.png`,
-                dbName: full,
-                source: `Title Screen ${regTag.replace(/[()]/g, '')}`
-              });
-              extraMediaCandidates.push({
-                url: `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Snaps/${encodeURIComponent(full)}.png`,
-                dbName: full,
-                source: `Snap ${regTag.replace(/[()]/g, '')}`
-              });
-            }
-          }
-
-          const combinedLibretro = [...candidates.slice(0, 16), ...extraMediaCandidates];
-          tasks.push(
-            Promise.all(
-              combinedLibretro.map(async (c) => {
-                if (isModalStale()) return;
-                const valid = await probeImageFast(c.url, 4200, isModalStale, true);
-                if (valid && !isModalStale()) appendChoice(valid, c.source, c.dbName);
-              })
-            )
-          );
-
-          // 2. Full Fuzzy GitHub Repository Boxart Search
-          tasks.push(
-            scrapers.findFuzzyRepoBoxarts(repo, meta.candidateTitles, scraperSettings.preferredRegion).then(async (list) => {
-              if (isModalStale()) return;
-              await Promise.all(
-                list.map(async (item) => {
-                  if (isModalStale()) return;
-                  const valid = await probeImageFast(item.url, 4200, isModalStale, true);
-                  if (valid && !isModalStale()) appendChoice(valid, item.source, item.dbName);
-                })
-              );
-            })
-          );
-        }
-
-        // 3. TheGamesDB Scraper
-        if (scrapers && scraperSettings.enableTheGamesDb) {
-          tasks.push(
-            scrapers
-              .queryTheGamesDbAll({ ...game, title: meta.title, candidateTitles: meta.candidateTitles }, scraperSettings)
-              .then(async (list) => {
-                if (isModalStale()) return;
-                await Promise.all(
-                  list.map(async (item) => {
-                    if (isModalStale()) return;
-                    const valid = await probeImageFast(item.artUrl, 5000, isModalStale, true);
-                    if (valid && !isModalStale()) appendChoice(valid, item.source, item.title);
-                  })
-                );
-              })
-          );
-        }
-
-        // 4. LaunchBox Games Database (Front Box Art ONLY, Rate-Limit Safe)
-        if (scrapers && scraperSettings.enableLaunchBox) {
-          tasks.push(
-            scrapers
-              .queryLaunchBoxFrontBox({ ...game, title: meta.title }, scraperSettings)
-              .then(async (list) => {
-                if (isModalStale()) return;
-                await Promise.all(
-                  list.map(async (item) => {
-                    if (isModalStale()) return;
-                    const valid = await probeImageFast(item.artUrl, 5000, isModalStale, true);
-                    if (valid && !isModalStale()) appendChoice(valid, item.source, item.title);
-                  })
-                );
-              })
-          );
-        }
-
-        await Promise.all(tasks);
-        if (isModalStale()) return;
-
-        appendChoice(buildFallbackCoverSvg(game.title, game.system), 'Generated', 'RetroVault Cartridge Art');
-        chooseArtSubtitle.textContent = `${seenUrls.size} cover(s) available — click one to apply`;
-      }
-
-      closeChooseArtBtn.addEventListener('click', closeChooseArtModal);
-
-      customArtFileInput.addEventListener('change', (e) => {
-        const file = e.target.files?.[0];
-        if (!file || !targetArtGameId) return;
-        const game = library.find((g) => g.id === targetArtGameId);
-        if (!game) return;
-
-        const reader = new FileReader();
-        reader.onload = async () => {
-          game.artUrl = reader.result;
-          game.artSource = 'Custom Upload';
-          game.customArt = true;
-          await dbPutGame(game);
-          renderLibraryGrid();
-          closeChooseArtModal();
-          showToast(`Applied custom artwork to "${game.title}"`, 'success');
+        const matchKey = (u) => {
+          const s = String(u || '').split('?')[0].split('#')[0];
+          if (!s) return null;
+          if (s === activeRomBlobUrl) return activeRomBlobUrl;
+          const base = s.split('/').pop();
+          if (assetBytes[base] || assetUrls[base]) return base;
+          for (const k of Object.keys(assetUrls)) { if (s.endsWith(k)) return k; }
+          return null;
         };
-        reader.readAsDataURL(file);
-        customArtFileInput.value = '';
-      });
 
-      // ---------- Settings Modal Handlers ----------
-      function openSettingsModal() {
-        preferredRegionSelect.value = scraperSettings.preferredRegion;
-        enableTheGamesDbChk.checked = scraperSettings.enableTheGamesDb;
-        tgdbApiKeyInput.value = scraperSettings.tgdbApiKey;
-        enableLaunchBoxChk.checked = scraperSettings.enableLaunchBox;
-        settingsModal.classList.remove('hidden');
-      }
-
-      settingsBtn.addEventListener('click', openSettingsModal);
-      closeSettingsBtn.addEventListener('click', () => settingsModal.classList.add('hidden'));
-
-      saveSettingsBtn.addEventListener('click', () => {
-        saveScraperSettings({
-          preferredRegion: preferredRegionSelect.value,
-          enableTheGamesDb: enableTheGamesDbChk.checked,
-          tgdbApiKey: tgdbApiKeyInput.value.trim(),
-          enableLaunchBox: enableLaunchBoxChk.checked
-        });
-        settingsModal.classList.add('hidden');
-        showToast('Scraper settings saved', 'success');
-      });
-
-      rescrapeLibraryBtn.addEventListener('click', async () => {
-        saveScraperSettings({
-          preferredRegion: preferredRegionSelect.value,
-          enableTheGamesDb: enableTheGamesDbChk.checked,
-          tgdbApiKey: tgdbApiKeyInput.value.trim(),
-          enableLaunchBox: enableLaunchBoxChk.checked
-        });
-        settingsModal.classList.add('hidden');
-        if (!library.length) {
-          showToast('No ROMs in library to re-scrape', 'info');
-          return;
-        }
-        showToast(`Re-scraping cover art for ${library.length} game(s)…`, 'info');
-        for (const game of library) {
-          if (game.customArt) continue;
-          const res = await resolveGameArtParallel(game);
-          if (res && res.artUrl) {
-            game.artUrl = res.artUrl;
-            game.artSource = res.artSource;
-            if (res.year) game.year = res.year;
-            await dbPutGame(game);
+        installDirectEjsHooks({
+          matchAsset(url) {
+            const k = matchKey(url);
+            if (k && assetBytes[k]) {
+              if (k !== activeRomBlobUrl) setBootStatus('Loading cached ' + k + '...');
+              return assetBytes[k];
+            }
+            return null;
+          },
+          mapUrl(url) {
+            const k = matchKey(url);
+            return (k && assetUrls[k]) ? assetUrls[k] : null;
+          },
+          handleFetch(url) {
+            const k = matchKey(url);
+            if (k && assetBytes[k]) {
+              if (k !== activeRomBlobUrl) setBootStatus('Unpacking cached ' + k + '...');
+              const entry = assetBytes[k];
+              return Promise.resolve(new Response(entry.bytes, { status: 200, headers: { 'Content-Type': entry.type } }));
+            }
+            if (String(url).includes('version.json')) {
+              return Promise.resolve(new Response(JSON.stringify({ current_version: '4.2.1' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+            }
+            return null;
           }
-        }
-        renderLibraryGrid();
-        showToast('Library artwork refresh complete', 'success');
-      });
+        });
 
-      // ---------- EmulatorJS Launcher ----------
-      let activeRomBlobUrl = null;
-
-      function launchEmulator(game) {
-        const sys = SYSTEMS[game.system];
-        if (!sys) return;
-
-        activeModalGameId = game.id;
-        modalSystemBadge.textContent = sys.name;
-        modalGameTitle.textContent = game.title;
-        toggleFavoriteModalBtn.textContent = game.favorite ? '★ Favorited' : '☆ Favorite';
-        emulatorModal.classList.remove('hidden');
-
-        if (activeRomBlobUrl) {
-          URL.revokeObjectURL(activeRomBlobUrl);
-          activeRomBlobUrl = null;
+        const pathsObj = {};
+        for (const [k, u] of Object.entries(assetUrls)) {
+          pathsObj[k] = u;
+          if (k === 'extract7z.js') pathsObj['compression/extract7z.js'] = u;
+          if (k === 'extractzip.js') pathsObj['compression/extractzip.js'] = u;
         }
 
-        const blob = new Blob([game.romData], { type: 'application/octet-stream' });
-        activeRomBlobUrl = URL.createObjectURL(blob);
+        const gameCls = hasFullEjsCss ? '' : 'rv-no-ejs-css';
+        ejsHost.innerHTML = `<div id="game" class="${gameCls}" style="width:100%;height:100%;"></div>`;
 
-        emulatorStage.innerHTML = '<div id="game"></div>';
-
-        const profile = perfProfileSelect.value;
         window.EJS_player = '#game';
-        window.EJS_core = sys.core;
+        window.EJS_core = game.core;
         window.EJS_gameName = game.title;
         window.EJS_gameUrl = activeRomBlobUrl;
-        window.EJS_pathtodata = 'https://cdn.emulatorjs.org/stable/data/';
+        window.EJS_pathtodata = isFullyOffline ? './' : cdnBase;
+        window.EJS_paths = pathsObj;
         window.EJS_startOnLoaded = true;
-        window.EJS_color = '#6366f1';
+        window.EJS_threads = canThread;
+        window.EJS_defaultOptions = getPerfDefaultOptions();
+        window.EJS_onGameStart = function() {
+          clearTimeout(bootWatchdogTimer);
+          clearInterval(canvasPollTimer);
+          hideBootStatus();
+          startFpsMeter();
+        };
 
-        if (profile === 'stock') {
-          window.EJS_Buttons = { rewind: false };
-        } else if (profile === 'balanced') {
-          window.EJS_Buttons = { rewind: false, fastForward: true };
-          window.EJS_fastForwardRatio = 2.0;
+        if (ejsEngineAlreadyLoaded && typeof window.EmulatorJS === 'function') {
+          try {
+            instantiateEjsNow();
+          } catch (err) {
+            setBootStatus(`EmulatorJS Init Error: ${err.message || err}`, true);
+          }
         } else {
-          window.EJS_Buttons = { rewind: true, fastForward: true };
-          window.EJS_fastForwardRatio = 4.0;
+          const oldScript = document.getElementById('rv-ejs-engine-script');
+          if (oldScript) oldScript.remove();
+          const engineScript = document.createElement('script');
+          engineScript.id = 'rv-ejs-engine-script';
+          engineScript.src = hasOfflineEngine ? offlineCoreUrls['emulator.min.js'] : `${cdnBase}loader.js`;
+          engineScript.onload = () => {
+            ejsEngineAlreadyLoaded = true;
+            setBootStatus('EmulatorJS engine loaded, starting core...');
+            setTimeout(() => {
+              if (activeGame && !window.EJS_emulator && typeof window.EmulatorJS === 'function') {
+                try {
+                  instantiateEjsNow();
+                } catch (err) {
+                  setBootStatus(`EmulatorJS Init Error: ${err.message || err}`, true);
+                }
+              }
+            }, 150);
+          };
+          engineScript.onerror = () => {
+            clearTimeout(bootWatchdogTimer);
+            setBootStatus('Failed to load EmulatorJS script. If offline, ensure emulator.min.js is cached in Settings.', true);
+          };
+          document.body.appendChild(engineScript);
         }
 
-        const oldScript = document.getElementById('ejs-loader-script');
-        if (oldScript) oldScript.remove();
+        canvasPollTimer = setInterval(() => {
+          const c = ejsHost.querySelector('canvas');
+          if (c && c.width > 0 && c.height > 0) {
+            clearInterval(canvasPollTimer);
+            clearTimeout(bootWatchdogTimer);
+            hideBootStatus();
+            startFpsMeter();
+          }
+        }, 400);
 
-        const script = document.createElement('script');
-        script.id = 'ejs-loader-script';
-        script.src = 'https://cdn.emulatorjs.org/stable/data/loader.js';
-        document.body.appendChild(script);
+        bootWatchdogTimer = setTimeout(() => {
+          if (bootConsole && bootConsole.style.display !== 'none') {
+            setBootStatus(
+              `Stalled at stage: "${lastBootStage}". Check console or ensure emulator.min.js, extract7z.js, and ${stdKey} are cached.`,
+              true
+            );
+          }
+        }, 12000);
       }
 
-      function closeEmulator() {
-        emulatorModal.classList.add('hidden');
-        emulatorStage.innerHTML = '<div id="game"></div>';
+      function stopAllEmulators() {
+        activeGame = null;
+        clearTimeout(bootWatchdogTimer);
+        clearInterval(canvasPollTimer);
+        removeDirectEjsHooks();
+        try {
+          if (window.EJS_emulator && typeof window.EJS_emulator.exit === 'function') {
+            window.EJS_emulator.exit();
+          }
+        } catch (e) {}
+        try {
+          delete window.EJS_emulator;
+        } catch (e) {
+          window.EJS_emulator = undefined;
+        }
         if (activeRomBlobUrl) {
           URL.revokeObjectURL(activeRomBlobUrl);
           activeRomBlobUrl = null;
         }
-        activeModalGameId = null;
+        stopFpsMeter();
+        if (ejsHost) ejsHost.innerHTML = '';
       }
 
-      closeEmulatorBtn.addEventListener('click', closeEmulator);
+      $('stopEmuBtn').addEventListener('click', () => { stopAllEmulators(); emulatorOverlay.classList.remove('active'); });
 
-      toggleFavoriteModalBtn.addEventListener('click', async () => {
-        if (!activeModalGameId) return;
-        const game = library.find((g) => g.id === activeModalGameId);
-        if (!game) return;
-        game.favorite = !game.favorite;
-        toggleFavoriteModalBtn.textContent = game.favorite ? '★ Favorited' : '☆ Favorite';
-        await dbPutGame(game);
-        renderSystemSidebar();
-        renderLibraryGrid();
-      });
-
-      // ---------- Search, Sort & Clear ----------
-      searchInput.addEventListener('input', (e) => {
-        searchQuery = e.target.value;
-        renderLibraryGrid();
-      });
-
-      sortSelect.addEventListener('change', (e) => {
-        sortMode = e.target.value;
-        renderLibraryGrid();
-      });
-
-      clearLibraryBtn.addEventListener('click', async () => {
-        if (!library.length) return;
-        await dbClearGames();
-        library = [];
-        activeSystemFilter = 'all';
-        renderSystemSidebar();
-        renderLibraryGrid();
-        showToast('Cleared all saved ROMs from IndexedDB', 'info');
-      });
-
-      // ---------- Export / Import Vault (.retrovault) ----------
-      function arrayBufferToBase64(buffer) {
-        let binary = '';
-        const bytes = new Uint8Array(buffer);
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-        }
-        return btoa(binary);
+      function initApp() {
+        try { loadAllCoresFromDB(); } catch (e) {}
+        try { loadSavedLibraryFromDB(); } catch (e) {}
+        try { updateCoreStatusUI(); } catch (e) {}
       }
-
-      function base64ToArrayBuffer(b64) {
-        const binary = atob(b64);
-        const len = binary.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        return bytes.buffer;
-      }
-
-      exportVaultBtn.addEventListener('click', () => {
-        if (!library.length) {
-          showToast('Your library is empty — nothing to export', 'warn');
-          return;
-        }
-        const payload = {
-          version: '2.1',
-          exportedAt: new Date().toISOString(),
-          games: library.map((g) => ({
-            id: g.id,
-            title: g.title,
-            fileName: g.fileName,
-            system: g.system,
-            year: g.year,
-            artUrl: g.artUrl,
-            artSource: g.artSource,
-            customArt: g.customArt,
-            favorite: g.favorite,
-            addedAt: g.addedAt,
-            romBase64: arrayBufferToBase64(g.romData)
-          }))
-        };
-        const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `retrovault-backup-${new Date().toISOString().slice(0, 10)}.retrovault`;
-        a.click();
-        URL.revokeObjectURL(url);
-        showToast(`Exported ${library.length} game(s) to .retrovault`, 'success');
-      });
-
-      importVaultInput.addEventListener('change', async (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        try {
-          const text = await file.text();
-          const parsed = JSON.parse(text);
-          const items = parsed.games || [];
-          let restored = 0;
-          for (const item of items) {
-            if (!item.romBase64 || !item.system) continue;
-            const gameObj = {
-              id: item.id,
-              title: item.title,
-              fileName: item.fileName,
-              system: item.system,
-              year: item.year || null,
-              romData: base64ToArrayBuffer(item.romBase64),
-              artUrl: item.artUrl || null,
-              artSource: item.artSource || null,
-              customArt: Boolean(item.customArt),
-              favorite: Boolean(item.favorite),
-              addedAt: item.addedAt || Date.now()
-            };
-            const idx = library.findIndex((g) => g.id === gameObj.id);
-            if (idx >= 0) library[idx] = gameObj;
-            else library.push(gameObj);
-            await dbPutGame(gameObj);
-            restored++;
-          }
-          renderSystemSidebar();
-          renderLibraryGrid();
-          showToast(`Restored ${restored} game(s) from backup`, 'success');
-        } catch (err) {
-          console.error('Import failed:', err);
-          showToast('Invalid .retrovault backup file', 'error');
-        }
-        importVaultInput.value = '';
-      });
-
-      // ---------- Offline Core Caching ----------
-      async function updateOfflineBadge() {
-        if (!('caches' in window)) {
-          offlineStatusBadge.textContent = 'N/A';
-          return;
-        }
-        const keys = await caches.keys();
-        offlineStatusBadge.textContent = keys.some((k) => k.includes('retrovault')) ? 'Cached' : 'Ready';
-      }
-
-      cacheCoresBtn.addEventListener('click', async () => {
-        if (!('caches' in window)) {
-          showToast('Cache Storage not supported in this browser', 'warn');
-          return;
-        }
-        offlineStatusBadge.textContent = 'Caching…';
-        try {
-          const cache = await caches.open('retrovault-cores-v1');
-          await cache.addAll([
-            'https://cdn.emulatorjs.org/stable/data/loader.js',
-            'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'
-          ]);
-          offlineStatusBadge.textContent = 'Cached';
-          showToast('Offline emulator loader cached', 'success');
-        } catch (e) {
-          offlineStatusBadge.textContent = 'Partial';
-          showToast('Cached available assets', 'info');
-        }
-      });
-
-      // ---------- Initial Boot ----------
-      async function init() {
-        await updateOfflineBadge();
-        try {
-          library = await dbGetAllGames();
-        } catch (e) {
-          console.error('Failed to read IndexedDB', e);
-          library = [];
-        }
-        renderSystemSidebar();
-        renderLibraryGrid();
-
-        // Fill in missing cover art for previously saved ROMs
-        for (const game of library) {
-          if (!game.artUrl && !game.customArt) {
-            resolveGameArtParallel(game).then(async (res) => {
-              if (res && res.artUrl) {
-                game.artUrl = res.artUrl;
-                game.artSource = res.artSource;
-                if (res.year && !game.year) game.year = res.year;
-                await dbPutGame(game);
-                renderLibraryGrid();
-              }
-            });
-          }
-        }
-      }
-
-      init();
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initApp); else initApp();
     })();
   </script>
 </body>
