@@ -1,10 +1,10 @@
 /**
- * RetroVault Keyless & Hybrid Artwork Scrapers (scrapers.js)
+ * RetroVault Keyless & Hybrid Artwork/Metadata Scrapers (scrapers.js)
  *
- * Provides zero-configuration scraping for:
- *  1. Libretro Thumbnails (Regional Boxarts, Titles, Snaps & GitHub Tree Fuzzy Index)
- *  2. TheGamesDB (via same-origin /api/scrape Cloudflare Function + optional API v1.1)
- *  3. LaunchBox Games Database (Front Box Art ONLY via /api/scrape with rate-limit queue)
+ * Works seamlessly with your original index.html (zero HTML changes needed):
+ *  1. Libretro Thumbnails (Regional Boxarts & GitHub Tree Fuzzy Index)
+ *  2. TheGamesDB (via /api/scrape?action=tgdb + optional API v1.1 support)
+ *  3. LaunchBox Games Database (Front Box Art ONLY, throttled & cached via /api/scrape?action=launchbox)
  */
 (() => {
   'use strict';
@@ -25,28 +25,25 @@
     Genesis: { id: 36, slug: 'sega-genesis' }
   };
 
-  // In-memory caches to keep scraping fast and prevent duplicate network calls
+  // In-memory caches to keep scraping fast and prevent LaunchBox rate limits
   const repoTreeCache = new Map();
   const tgdbQueryCache = new Map();
-  const launchBoxQueryCache = new Map();
+  const launchboxQueryCache = new Map();
 
-  // Sequential rate-limiter queue for LaunchBox so we never trigger 429 rate limits
-  let launchBoxQueueTail = Promise.resolve();
-  let lastLaunchBoxCallAt = 0;
-  const LAUNCHBOX_MIN_INTERVAL_MS = 1100;
+  // Sequential queue with cooldown for LaunchBox so we never trigger 429 rate limits
+  let lbQueueTail = Promise.resolve();
+  let lastLbRequestTs = 0;
+  const LB_MIN_INTERVAL_MS = 1200;
 
   function scheduleLaunchBoxTask(fn) {
-    const run = async () => {
-      const waitMs = Math.max(0, LAUNCHBOX_MIN_INTERVAL_MS - (Date.now() - lastLaunchBoxCallAt));
-      if (waitMs > 0) {
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
-      lastLaunchBoxCallAt = Date.now();
+    const run = lbQueueTail.then(async () => {
+      const wait = Math.max(0, LB_MIN_INTERVAL_MS - (Date.now() - lastLbRequestTs));
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      lastLbRequestTs = Date.now();
       return fn();
-    };
-    const next = launchBoxQueueTail.then(run, run);
-    launchBoxQueueTail = next.catch(() => {});
-    return next;
+    });
+    lbQueueTail = run.catch(() => {});
+    return run;
   }
 
   function normalizeText(str) {
@@ -98,12 +95,12 @@
     return score;
   }
 
-  function canUseCloudflareApi() {
-    try {
-      return window.location.protocol === 'http:' || window.location.protocol === 'https:';
-    } catch (e) {
-      return false;
+  function proxyImageUrlIfNeeded(rawUrl) {
+    if (!rawUrl) return '';
+    if (rawUrl.includes('launchbox-app.com')) {
+      return `/api/scrape?action=proxy_image&url=${encodeURIComponent(rawUrl)}`;
     }
+    return rawUrl;
   }
 
   /**
@@ -224,16 +221,50 @@
     }
 
     scored.sort((a, b) => b.score - a.score);
-    return scored.slice(0, 25);
+    return scored.slice(0, 12);
   }
 
   /**
-   * 3. TheGamesDB Scraper (Cloudflare /api/scrape Keyless + Optional API v1.1)
+   * 3. LaunchBox Games Database (Front Box Art ONLY, Rate-Limit Safe via /api/scrape)
+   */
+  async function queryLaunchBoxFrontBox(game, settings = {}) {
+    if (!game?.title) return [];
+    const region = settings.preferredRegion || 'USA';
+    const cacheKey = `${game.system}:${normalizeText(game.title)}:${region}`;
+    if (launchboxQueryCache.has(cacheKey)) return launchboxQueryCache.get(cacheKey);
+
+    const task = scheduleLaunchBoxTask(async () => {
+      try {
+        const params = new URLSearchParams({
+          action: 'launchbox',
+          name: game.title,
+          platform: game.system || '',
+          region
+        });
+        const resp = await fetch(`/api/scrape?${params.toString()}`);
+        if (!resp.ok) return [];
+        const json = await resp.json();
+        return (json.results || []).map((item) => ({
+          artUrl: proxyImageUrlIfNeeded(item.artUrl),
+          title: item.title || game.title,
+          source: item.source || 'LaunchBox (Front)'
+        }));
+      } catch (e) {
+        return [];
+      }
+    });
+
+    launchboxQueryCache.set(cacheKey, task);
+    return task;
+  }
+
+  /**
+   * 4. Combined TheGamesDB + LaunchBox (Front Box Art) Lookup
+   *    Called automatically by your existing index.html without any HTML changes!
    */
   async function queryTheGamesDbAll(game, settings = {}) {
     if (!game?.title) return [];
-    const titlesToTry = [...new Set([game.title, ...(game.candidateTitles || [])].filter(Boolean))].slice(0, 2);
-    const cacheKey = `${game.system}:${normalizeText(titlesToTry.join('|'))}:${settings.tgdbApiKey || 'keyless'}`;
+    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'keyless'}:${settings.preferredRegion || 'USA'}`;
     if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
 
     const task = (async () => {
@@ -247,99 +278,92 @@
         results.push({ artUrl, title: title || game.title, source });
       };
 
-      // Path A: Official API v1.1 if user optionally supplied an API key
-      if (settings.enableTheGamesDb && settings.tgdbApiKey && settings.tgdbApiKey.trim()) {
-        try {
-          const params = new URLSearchParams({
-            apikey: settings.tgdbApiKey.trim(),
-            name: game.title,
-            include: 'boxart'
-          });
-          if (platformInfo?.id) params.set('filter[platform]', String(platformInfo.id));
+      // Fetch TheGamesDB and LaunchBox Front Box Art in parallel
+      const tgdbPromise = (async () => {
+        const tgdbItems = [];
+        // Optional official API v1.1 if user provided a key
+        if (settings.tgdbApiKey && settings.tgdbApiKey.trim()) {
+          try {
+            const params = new URLSearchParams({
+              apikey: settings.tgdbApiKey.trim(),
+              name: game.title,
+              include: 'boxart'
+            });
+            if (platformInfo?.id) params.set('filter[platform]', String(platformInfo.id));
 
-          const resp = await fetch(`https://api.thegamesdb.net/v1.1/Games/ByGameName?${params.toString()}`);
-          if (resp.ok) {
-            const json = await resp.json();
-            const gamesList = json?.data?.games || [];
-            const boxartMap = json?.include?.boxart?.data || {};
-            const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
+            const resp = await fetch(`https://api.thegamesdb.net/v1.1/Games/ByGameName?${params.toString()}`);
+            if (resp.ok) {
+              const json = await resp.json();
+              const gamesList = json?.data?.games || [];
+              const boxartMap = json?.include?.boxart?.data || {};
+              const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
 
-            if (baseUrl) {
-              for (const g of gamesList.slice(0, 6)) {
-                const arts = boxartMap[String(g.id)] || [];
-                for (const a of arts) {
-                  if (a.type === 'boxart' && a.filename) {
-                    const side = a.side === 'back' ? 'Back' : 'Front';
-                    pushResult(`${baseUrl}${a.filename}`, g.game_title || game.title, `TheGamesDB (${side})`);
+              if (baseUrl) {
+                for (const g of gamesList.slice(0, 5)) {
+                  const arts = boxartMap[String(g.id)] || [];
+                  for (const a of arts) {
+                    if (a.type === 'boxart' && a.filename) {
+                      const side = a.side === 'back' ? 'Back' : 'Front';
+                      tgdbItems.push({
+                        artUrl: `${baseUrl}${a.filename}`,
+                        title: g.game_title || game.title,
+                        source: `TheGamesDB (${side})`
+                      });
+                    }
                   }
                 }
               }
             }
+          } catch (e) {
+            // Fall through to /api/scrape keyless lookup
           }
-        } catch (e) {
-          // Fall back to /api/scrape
         }
-      }
 
-      // Path B: Same-Origin Cloudflare Pages Function (/api/scrape?action=tgdb)
-      if (results.length === 0 && canUseCloudflareApi()) {
-        for (const queryName of titlesToTry) {
+        // Keyless server-side lookup via Cloudflare Pages Function (/api/scrape?action=tgdb)
+        if (tgdbItems.length === 0) {
           try {
             const params = new URLSearchParams({
               action: 'tgdb',
-              name: queryName,
+              name: game.title,
               platform: game.system || ''
             });
             const resp = await fetch(`/api/scrape?${params.toString()}`);
-            if (resp.ok && (resp.headers.get('Content-Type') || '').includes('application/json')) {
-              const data = await resp.json();
-              for (const item of (data.results || [])) {
-                pushResult(item.artUrl, item.title || queryName, item.source || 'TheGamesDB');
+            if (resp.ok) {
+              const json = await resp.json();
+              for (const item of json.results || []) {
+                tgdbItems.push({
+                  artUrl: item.artUrl,
+                  title: item.title || game.title,
+                  source: item.source || 'TheGamesDB'
+                });
               }
             }
           } catch (e) {
-            // Ignore and continue
+            // Ignore network errors
           }
-          if (results.length >= 12) break;
         }
+        return tgdbItems;
+      })();
+
+      const lbPromise = queryLaunchBoxFrontBox(game, settings);
+
+      const [tgdbItems, lbItems] = await Promise.all([tgdbPromise, lbPromise]);
+
+      // Interleave Front Box Art results cleanly
+      for (const item of tgdbItems) {
+        if (item.source.includes('Front')) pushResult(item.artUrl, item.title, item.source);
+      }
+      for (const item of lbItems) {
+        pushResult(item.artUrl, item.title, item.source);
+      }
+      for (const item of tgdbItems) {
+        if (!item.source.includes('Front')) pushResult(item.artUrl, item.title, item.source);
       }
 
       return results;
     })();
 
     tgdbQueryCache.set(cacheKey, task);
-    return task;
-  }
-
-  /**
-   * 4. LaunchBox Games Database Scraper (Front Box Art ONLY, Rate-Limit Safe)
-   */
-  async function queryLaunchBoxFrontBox(game, settings = {}) {
-    if (!game?.title || !canUseCloudflareApi()) return [];
-    const region = settings.preferredRegion || 'USA';
-    const cacheKey = `${game.system}:${normalizeText(game.title)}:${region}`;
-    if (launchBoxQueryCache.has(cacheKey)) return launchBoxQueryCache.get(cacheKey);
-
-    const task = scheduleLaunchBoxTask(async () => {
-      try {
-        const params = new URLSearchParams({
-          action: 'launchbox',
-          name: game.title,
-          platform: game.system || '',
-          region
-        });
-        const resp = await fetch(`/api/scrape?${params.toString()}`);
-        if (!resp.ok || !(resp.headers.get('Content-Type') || '').includes('application/json')) {
-          return [];
-        }
-        const data = await resp.json();
-        return Array.isArray(data.results) ? data.results : [];
-      } catch (e) {
-        return [];
-      }
-    });
-
-    launchBoxQueryCache.set(cacheKey, task);
     return task;
   }
 
