@@ -37,10 +37,13 @@ const BROWSER_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-  'Accept-Language': 'en-US,en;q=0.9'
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'same-origin'
 };
 
-function jsonResponse(payload, status = 200, cacheSeconds = 600) {
+function jsonResponse(payload, status = 200, cacheSeconds = 300) {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
@@ -177,29 +180,46 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
     }
   });
 
-  if (!searchResp.ok) return [];
+  if (!searchResp.ok) {
+    return { results: [], debug: { stage: 'search_http_error', status: searchResp.status } };
+  }
   const searchHtml = await searchResp.text();
 
-  // Find the top matching /games/details/{id}-{slug} link
-  const linkRegex = /href=["'](?:https:\/\/gamesdb\.launchbox-app\.com)?\/games\/details\/(\d+-[a-z0-9-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  // Match any /games/details/{id} or /games/details/{id}-{slug} link on the search page
+  const linkRegex = /href=["'](?:https:\/\/gamesdb\.launchbox-app\.com)?\/games\/details\/(\d+(?:-[a-z0-9._-]+)?)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let bestSlug = '';
   let bestTitle = name;
   let match;
 
   while ((match = linkRegex.exec(searchHtml)) !== null) {
     const slug = match[1];
-    const rawText = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    const slugReadable = slug.replace(/^\d+-/, '').replace(/-/g, ' ');
+    const innerHtml = match[2];
+    const headingMatch = innerHtml.match(/<h[1-5][^>]*>([\s\S]*?)<\/h[1-5]>/i);
+    let rawText = (headingMatch ? headingMatch[1] : innerHtml)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (lbPlatform) {
+      rawText = rawText.replace(new RegExp(lbPlatform.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig'), '').trim();
+    }
+
+    const slugReadable = slug.replace(/^\d+-?/, '').replace(/-/g, ' ').trim();
     const candidateTitle = rawText || slugReadable;
 
-    if (isTitleMatch(name, candidateTitle) || isTitleMatch(name, slugReadable)) {
+    if (isTitleMatch(name, candidateTitle) || (slugReadable && isTitleMatch(name, slugReadable))) {
       bestSlug = slug;
-      bestTitle = rawText || name;
+      bestTitle = rawText || slugReadable || name;
       break;
     }
   }
 
-  if (!bestSlug) return [];
+  if (!bestSlug) {
+    return {
+      results: [],
+      debug: { stage: 'no_matching_slug', htmlLength: searchHtml.length }
+    };
+  }
 
   // Fetch the dedicated /games/images/{id}-{slug} page where categorized media lives
   const imagesUrl = `https://gamesdb.launchbox-app.com/games/images/${bestSlug}`;
@@ -210,14 +230,19 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
     }
   });
 
-  if (!imagesResp.ok) return [];
+  if (!imagesResp.ok) {
+    return {
+      results: [],
+      debug: { stage: 'images_http_error', status: imagesResp.status, bestSlug }
+    };
+  }
   const imagesHtml = await imagesResp.text();
 
   // Extract ONLY "Box - Front" image entries
   const candidates = [];
   const seenUrls = new Set();
 
-  // Match anchor/image blocks that specify Box - Front
+  // Pattern A: Anchor links pointing to images.launchbox-app.com with "Box - Front" in attributes or inner text
   const itemRegex = /<a[^>]+href=["'](https:\/\/images\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["'][^>]*>([\s\S]*?)<\/a>/gi;
   while ((match = itemRegex.exec(imagesHtml)) !== null) {
     const imgUrl = match[1];
@@ -240,23 +265,18 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
     });
   }
 
-  // Fallback: scan <img> tags with alt/title containing "Box - Front"
+  // Pattern B: Card blocks or <img> tags containing "Box - Front" nearby
   if (candidates.length === 0) {
-    const imgTagRegex = /<img[^>]+>/gi;
-    while ((match = imgTagRegex.exec(imagesHtml)) !== null) {
-      const tag = match[0];
-      if (!/Box\s*-\s*Front/i.test(tag)) continue;
-      if (/Box\s*-\s*(?:Back|3D|Spine)/i.test(tag)) continue;
-
-      const srcMatch = tag.match(/\b(?:data-src|src)=["'](https:\/\/images\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["']/i);
-      if (!srcMatch) continue;
-
-      const imgUrl = srcMatch[1];
-      if (seenUrls.has(imgUrl)) continue;
+    const blockRegex = /(?:Box\s*-\s*Front[^<]{0,60})[\s\S]{0,500}?(https:\/\/images\.launchbox-app\.com\/[^"'\s)]+\.(?:jpg|jpeg|png|webp))|(https:\/\/images\.launchbox-app\.com\/[^"'\s)]+\.(?:jpg|jpeg|png|webp))[\s\S]{0,500}?(Box\s*-\s*Front[^<]{0,60})/gi;
+    while ((match = blockRegex.exec(imagesHtml)) !== null) {
+      const imgUrl = match[1] || match[2];
+      const labelText = match[0].replace(/<[^>]+>/g, ' ');
+      if (/Box\s*-\s*(?:Back|3D|Spine)/i.test(labelText)) continue;
+      if (!imgUrl || seenUrls.has(imgUrl)) continue;
       seenUrls.add(imgUrl);
 
       let regionLabel = 'Front';
-      const regionMatch = tag.match(/Box\s*-\s*Front\s*\(([^)]+)\)/i);
+      const regionMatch = labelText.match(/Box\s*-\s*Front\s*\(([^)]+)\)/i);
       if (regionMatch) regionLabel = regionMatch[1].trim();
 
       candidates.push({
@@ -278,11 +298,16 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
     return rankA - rankB;
   });
 
-  return candidates.slice(0, 3).map(({ artUrl, title, source }) => ({
+  const finalResults = candidates.slice(0, 3).map(({ artUrl, title, source }) => ({
     artUrl,
     title,
     source
   }));
+
+  return {
+    results: finalResults,
+    debug: { stage: 'ok', bestSlug, imagesHtmlLength: imagesHtml.length, found: finalResults.length }
+  };
 }
 
 /**
@@ -356,12 +381,12 @@ export async function onRequestGet(context) {
 
     if (action === 'tgdb') {
       const results = await handleTheGamesDb(name, platform);
-      return jsonResponse({ results }, 200, 600);
+      return jsonResponse({ results }, 200, 300);
     }
 
     if (action === 'launchbox') {
-      const results = await handleLaunchBox(name, platform, region);
-      return jsonResponse({ results }, 200, 600);
+      const payload = await handleLaunchBox(name, platform, region);
+      return jsonResponse(payload, 200, 300);
     }
 
     return jsonResponse({ results: [], error: 'Unknown action' }, 400, 60);
