@@ -1777,8 +1777,8 @@
         window.EJS_gameUrl = activeRomBlobUrl;
         window.EJS_pathtodata = isFullyOffline ? './' : cdnBase;
         window.EJS_paths = pathsObj;
-        // Prevent loader.js from auto-spawning a duplicate instance alongside instantiateEjsNow()
-        window.EJS_startOnLoaded = false;
+        // Let loader.js boot its single built-in instance on first load; only manually instantiate on subsequent launches
+        window.EJS_startOnLoaded = true;
         window.EJS_threads = canThread;
         window.EJS_defaultOptions = getPerfDefaultOptions();
         window.EJS_onGameStart = function() {
@@ -1828,7 +1828,10 @@
             if (launchId !== activeLaunchId) return;
             ejsEngineAlreadyLoaded = true;
             setBootStatus('EmulatorJS engine loaded, starting core...');
-            waitAndInstantiate();
+            // Only manually instantiate if using offline emulator.min.js directly (CDN loader.js starts itself)
+            if (hasOfflineEngine) {
+              waitAndInstantiate();
+            }
           };
           engineScript.onerror = () => {
             if (launchId !== activeLaunchId) return;
