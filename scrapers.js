@@ -1,9 +1,10 @@
 /**
- * RetroVault Keyless & Hybrid Artwork/Metadata Scrapers (scrapers.js)
+ * RetroVault Keyless & Hybrid Artwork Scrapers (scrapers.js)
  *
  * Provides zero-configuration scraping for:
  *  1. Libretro Thumbnails (Regional Boxarts, Titles, Snaps & GitHub Tree Fuzzy Index)
- *  2. TheGamesDB (Keyless web-search / mirror fallback + optional API v1.1 support)
+ *  2. TheGamesDB (via same-origin /api/scrape Cloudflare Function + optional API v1.1)
+ *  3. LaunchBox Games Database (Front Box Art ONLY via /api/scrape with rate-limit queue)
  */
 (() => {
   'use strict';
@@ -24,15 +25,29 @@
     Genesis: { id: 36, slug: 'sega-genesis' }
   };
 
-  // Public CORS-safe proxies for keyless web search fallback when running in a browser
-  const CORS_PROXIES = [
-    (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-    (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`
-  ];
-
-  // In-memory caches to keep scraping fast and avoid duplicate network calls
+  // In-memory caches to keep scraping fast and prevent duplicate network calls
   const repoTreeCache = new Map();
   const tgdbQueryCache = new Map();
+  const launchBoxQueryCache = new Map();
+
+  // Sequential rate-limiter queue for LaunchBox so we never trigger 429 rate limits
+  let launchBoxQueueTail = Promise.resolve();
+  let lastLaunchBoxCallAt = 0;
+  const LAUNCHBOX_MIN_INTERVAL_MS = 1100;
+
+  function scheduleLaunchBoxTask(fn) {
+    const run = async () => {
+      const waitMs = Math.max(0, LAUNCHBOX_MIN_INTERVAL_MS - (Date.now() - lastLaunchBoxCallAt));
+      if (waitMs > 0) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+      lastLaunchBoxCallAt = Date.now();
+      return fn();
+    };
+    const next = launchBoxQueueTail.then(run, run);
+    launchBoxQueueTail = next.catch(() => {});
+    return next;
+  }
 
   function normalizeText(str) {
     return String(str || '')
@@ -68,7 +83,6 @@
       score += Math.round((hits / union) * 65);
     }
 
-    // Apply regional bonus
     const tags = REGION_PRIORITY_MAP[preferredRegion] || REGION_PRIORITY_MAP.USA;
     for (let i = 0; i < tags.length; i++) {
       if (String(candidateTitle).includes(tags[i])) {
@@ -77,7 +91,6 @@
       }
     }
 
-    // Penalize demos, betas, protos, hacks
     if (/\((Beta|Proto|Demo|Sample|Promo|Unl)\b/i.test(candidateTitle)) {
       score -= 35;
     }
@@ -85,34 +98,12 @@
     return score;
   }
 
-  async function fetchWithCorsFallback(targetUrl, timeoutMs = 8500) {
-    // 1. Try direct fetch first
+  function canUseCloudflareApi() {
     try {
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 4000);
-      const directResp = await fetch(targetUrl, { signal: ctrl.signal });
-      clearTimeout(t);
-      if (directResp.ok) return await directResp.text();
+      return window.location.protocol === 'http:' || window.location.protocol === 'https:';
     } catch (e) {
-      // Expected for non-CORS endpoints in browser; fall through to proxies
+      return false;
     }
-
-    // 2. Try CORS proxies sequentially
-    for (const buildProxy of CORS_PROXIES) {
-      try {
-        const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), timeoutMs);
-        const resp = await fetch(buildProxy(targetUrl), { signal: ctrl.signal });
-        clearTimeout(t);
-        if (resp.ok) {
-          const text = await resp.text();
-          if (text && text.length > 60) return text;
-        }
-      } catch (e) {
-        // Try next proxy
-      }
-    }
-    return '';
   }
 
   /**
@@ -144,14 +135,12 @@
       results.push({ url, dbName, source });
     };
 
-    // Direct curated URLs first
     for (const k of swapRomanArabicKeys(nk)) {
       if (directArtUrls[k]) {
         addCandidate(directArtUrls[k], base || noExt, 'Curated');
       }
     }
 
-    // Exact filename match in Libretro Boxarts
     if (exSan && exSan !== base) {
       addCandidate(
         `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(exSan)}.png`,
@@ -160,7 +149,6 @@
       );
     }
 
-    // Explicit alias matches
     for (const aliasName of extraExact) {
       addCandidate(
         `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(aliasName)}.png`,
@@ -169,7 +157,6 @@
       );
     }
 
-    // Ordered regional boxarts across all candidate titles
     for (const titleCandidate of allBases) {
       if (!titleCandidate) continue;
       for (const tag of regionTags) {
@@ -180,7 +167,6 @@
           `Libretro ${tag.replace(/[()]/g, '')}`
         );
       }
-      // Tagless fallback
       addCandidate(
         `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(titleCandidate)}.png`,
         titleCandidate,
@@ -204,10 +190,9 @@
         const resp = await fetch(apiUrl);
         if (!resp.ok) return [];
         const data = await resp.json();
-        const files = (data.tree || [])
+        return (data.tree || [])
           .filter((item) => item.type === 'blob' && item.path.startsWith('Named_Boxarts/') && item.path.endsWith('.png'))
           .map((item) => item.path.slice('Named_Boxarts/'.length, -4));
-        return files;
       } catch (e) {
         return [];
       }
@@ -239,15 +224,16 @@
     }
 
     scored.sort((a, b) => b.score - a.score);
-    return scored.slice(0, 8);
+    return scored.slice(0, 25);
   }
 
   /**
-   * 3. TheGamesDB Scraper (Keyless Web Fallback + Optional API v1.1)
+   * 3. TheGamesDB Scraper (Cloudflare /api/scrape Keyless + Optional API v1.1)
    */
   async function queryTheGamesDbAll(game, settings = {}) {
     if (!game?.title) return [];
-    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'keyless'}`;
+    const titlesToTry = [...new Set([game.title, ...(game.candidateTitles || [])].filter(Boolean))].slice(0, 2);
+    const cacheKey = `${game.system}:${normalizeText(titlesToTry.join('|'))}:${settings.tgdbApiKey || 'keyless'}`;
     if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
 
     const task = (async () => {
@@ -279,7 +265,7 @@
             const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
 
             if (baseUrl) {
-              for (const g of gamesList.slice(0, 5)) {
+              for (const g of gamesList.slice(0, 6)) {
                 const arts = boxartMap[String(g.id)] || [];
                 for (const a of arts) {
                   if (a.type === 'boxart' && a.filename) {
@@ -291,31 +277,30 @@
             }
           }
         } catch (e) {
-          // Fall back to keyless web lookup
+          // Fall back to /api/scrape
         }
       }
 
-      // Path B: Keyless Web Search Lookup on thegamesdb.net (Works with zero API key)
-      if (results.length === 0) {
-        const searchParams = new URLSearchParams({
-          name: game.title,
-          platform_id: platformInfo?.id ? String(platformInfo.id) : ''
-        });
-        const searchUrl = `https://thegamesdb.net/search.php?${searchParams.toString()}`;
-        const html = await fetchWithCorsFallback(searchUrl);
-
-        if (html) {
-          // Extract game cover thumbnails & titles directly from TheGamesDB search results HTML
-          const imgRegex = /https:\/\/cdn\.thegamesdb\.net\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|png|webp))/gi;
-          let match;
-          while ((match = imgRegex.exec(html)) !== null) {
-            const side = match[1].toLowerCase() === 'back' ? 'Back' : 'Front';
-            const filePart = match[2];
-            // Upgrade thumb URL to medium resolution for crisp card rendering
-            const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${match[1].toLowerCase()}/${filePart}`;
-            pushResult(medUrl, game.title, `TheGamesDB (${side})`);
-            if (results.length >= 6) break;
+      // Path B: Same-Origin Cloudflare Pages Function (/api/scrape?action=tgdb)
+      if (results.length === 0 && canUseCloudflareApi()) {
+        for (const queryName of titlesToTry) {
+          try {
+            const params = new URLSearchParams({
+              action: 'tgdb',
+              name: queryName,
+              platform: game.system || ''
+            });
+            const resp = await fetch(`/api/scrape?${params.toString()}`);
+            if (resp.ok && (resp.headers.get('Content-Type') || '').includes('application/json')) {
+              const data = await resp.json();
+              for (const item of (data.results || [])) {
+                pushResult(item.artUrl, item.title || queryName, item.source || 'TheGamesDB');
+              }
+            }
+          } catch (e) {
+            // Ignore and continue
           }
+          if (results.length >= 12) break;
         }
       }
 
@@ -326,9 +311,42 @@
     return task;
   }
 
+  /**
+   * 4. LaunchBox Games Database Scraper (Front Box Art ONLY, Rate-Limit Safe)
+   */
+  async function queryLaunchBoxFrontBox(game, settings = {}) {
+    if (!game?.title || !canUseCloudflareApi()) return [];
+    const region = settings.preferredRegion || 'USA';
+    const cacheKey = `${game.system}:${normalizeText(game.title)}:${region}`;
+    if (launchBoxQueryCache.has(cacheKey)) return launchBoxQueryCache.get(cacheKey);
+
+    const task = scheduleLaunchBoxTask(async () => {
+      try {
+        const params = new URLSearchParams({
+          action: 'launchbox',
+          name: game.title,
+          platform: game.system || '',
+          region
+        });
+        const resp = await fetch(`/api/scrape?${params.toString()}`);
+        if (!resp.ok || !(resp.headers.get('Content-Type') || '').includes('application/json')) {
+          return [];
+        }
+        const data = await resp.json();
+        return Array.isArray(data.results) ? data.results : [];
+      } catch (e) {
+        return [];
+      }
+    });
+
+    launchBoxQueryCache.set(cacheKey, task);
+    return task;
+  }
+
   window.RetroVaultScrapers = {
     buildRegionOrderedLibretroCandidates,
     findFuzzyRepoBoxarts,
-    queryTheGamesDbAll
+    queryTheGamesDbAll,
+    queryLaunchBoxFrontBox
   };
 })();
