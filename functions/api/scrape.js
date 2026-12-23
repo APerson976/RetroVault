@@ -40,6 +40,9 @@ const BROWSER_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9'
 };
 
+const ROMHACK_OR_UNOFFICIAL_RE =
+  /\b(?:hack|romhack|rom\s*hack|fangame|fan\s*game|fan\s*made|homebrew|bootleg|pirate|unlicensed|unl|proto|prototype|beta|demo|sample|kiosk|translation|translated|redux|kaizo|randomizer|plus|deluxe\s*hack|edition\s*hack)\b/i;
+
 function jsonResponse(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -56,8 +59,18 @@ function normalizeTitle(str) {
     .toLowerCase()
     .replace(/&amp;/g, 'and')
     .replace(/\bmegaman\b/g, 'mega man')
+    .replace(/\s*\([^)]*\)/g, ' ')
+    .replace(/\s*\[[^\]]*\]/g, ' ')
     .replace(/[_-]+/g, ' ')
     .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\bviii\b/g, '8')
+    .replace(/\bvii\b/g, '7')
+    .replace(/\bvi\b/g, '6')
+    .replace(/\biv\b/g, '4')
+    .replace(/\bv\b/g, '5')
+    .replace(/\biii\b/g, '3')
+    .replace(/\bii\b/g, '2')
+    .replace(/\bi\b/g, '1')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -66,30 +79,56 @@ function titleTokens(str) {
   return normalizeTitle(str).split(' ').filter(Boolean);
 }
 
-function isTitleMatch(queryTitle, candidateTitle) {
-  const qNorm = normalizeTitle(queryTitle);
-  const cNorm = normalizeTitle(candidateTitle);
-  if (!qNorm || !cNorm) return false;
-  if (qNorm === cNorm) return true;
-  if (cNorm.startsWith(qNorm) || qNorm.startsWith(cNorm)) return true;
-
-  const qToks = titleTokens(qNorm);
-  const cToks = new Set(titleTokens(cNorm));
-  if (!qToks.length) return false;
-
-  // Enforce trailing sequel number match when present
-  const qNum = qToks[qToks.length - 1];
-  if (/^\d+$/.test(qNum) && !cToks.has(qNum)) return false;
-
-  let hits = 0;
-  for (const t of qToks) {
-    if (cToks.has(t)) hits++;
-  }
-  return hits / qToks.length >= 0.75;
+function extractNumericTokens(tokens) {
+  return tokens.filter((t) => /^\d+$/.test(t));
 }
 
 /**
- * 1. TheGamesDB Keyless Search
+ * Near-exact title matcher:
+ * - Rejects ROM hacks, fan games, homebrew, prototypes, and translations
+ * - Requires exact parity on sequel/numbered tokens across any franchise
+ * - Requires >= 90% token overlap and prevents extra subtitle/sequel words from bleeding in
+ */
+function isNearExactTitleMatch(queryTitle, candidateTitle) {
+  const rawCand = String(candidateTitle || '');
+  if (ROMHACK_OR_UNOFFICIAL_RE.test(rawCand)) return false;
+
+  const qNorm = normalizeTitle(queryTitle);
+  const cNorm = normalizeTitle(rawCand);
+  if (!qNorm || !cNorm) return false;
+  if (qNorm === cNorm) return true;
+
+  const qToks = titleTokens(qNorm);
+  const cToks = titleTokens(cNorm);
+  if (!qToks.length || !cToks.length) return false;
+
+  // Strictly match all numeric tokens so numbered sequels never cross-match
+  const qNums = extractNumericTokens(qToks);
+  const cNums = extractNumericTokens(cToks);
+  if (qNums.join(',') !== cNums.join(',')) return false;
+
+  const stopWords = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'to']);
+  const qCore = qToks.filter((t) => !stopWords.has(t));
+  const cCore = cToks.filter((t) => !stopWords.has(t));
+  if (!qCore.length || !cCore.length) return false;
+
+  if (qCore.join(' ') === cCore.join(' ')) return true;
+
+  const qSet = new Set(qCore);
+  const cSet = new Set(cCore);
+  let hits = 0;
+  for (const t of qSet) {
+    if (cSet.has(t)) hits++;
+  }
+
+  const queryCoverage = hits / qSet.size;
+  const candidatePrecision = hits / cSet.size;
+
+  return queryCoverage >= 0.9 && candidatePrecision >= 0.85;
+}
+
+/**
+ * 1. TheGamesDB Keyless Search (Near-Exact Match Only)
  */
 async function handleTheGamesDb(name, platform) {
   const platformId = TGDB_PLATFORMS[platform] || '';
@@ -110,7 +149,6 @@ async function handleTheGamesDb(name, platform) {
   const results = [];
   const seen = new Set();
 
-  // Match game cards on TheGamesDB search results page
   const cardRegex =
     /<a[^>]+href=["']\/game\.php\?id=(\d+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match;
@@ -121,8 +159,13 @@ async function handleTheGamesDb(name, platform) {
     );
     if (!imgMatch) continue;
 
-    const textOnly = block.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (textOnly && !isTitleMatch(name, textOnly)) continue;
+    // Extract title from heading/card text and verify near-exact match
+    const titleTagMatch = block.match(/<(?:h[1-6]|p|div|span)[^>]*>([^<]{2,90})<\/(?:h[1-6]|p|div|span)>/i);
+    const textOnly = (titleTagMatch ? titleTagMatch[1] : block.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (!textOnly || !isNearExactTitleMatch(name, textOnly)) continue;
 
     const side = imgMatch[1].toLowerCase() === 'back' ? 'Back' : 'Front';
     const filePart = imgMatch[2];
@@ -132,37 +175,35 @@ async function handleTheGamesDb(name, platform) {
 
     results.push({
       artUrl: medUrl,
-      title: textOnly || name,
+      title: textOnly,
       source: `TheGamesDB (${side})`
     });
 
-    if (results.length >= 10) break;
-  }
-
-  // Fallback scan if card anchor markup varied
-  if (results.length === 0) {
-    const fallbackRegex =
-      /(?:https:\/\/cdn\.thegamesdb\.net)?\/images\/(?:thumb|small|medium|original)\/boxart\/(front|back)\/(\d+-\d+\.(?:jpg|jpeg|png|webp))/gi;
-    while ((match = fallbackRegex.exec(html)) !== null) {
-      const side = match[1].toLowerCase() === 'back' ? 'Back' : 'Front';
-      const medUrl = `https://cdn.thegamesdb.net/images/medium/boxart/${match[1].toLowerCase()}/${match[2]}`;
-      if (seen.has(medUrl)) continue;
-      seen.add(medUrl);
-
-      results.push({
-        artUrl: medUrl,
-        title: name,
-        source: `TheGamesDB (${side})`
-      });
-      if (results.length >= 6) break;
-    }
+    if (results.length >= 8) break;
   }
 
   return results;
 }
 
 /**
- * 2. LaunchBox Games Database (Official Front Box Art ONLY — Section-Sliced)
+ * Check if a LaunchBox image card's label strictly denotes official Front Box Art
+ */
+function isStrictOfficialBoxFront(labelText) {
+  const clean = String(labelText || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  if (!/\bBox\s*-\s*Front\b|\bBox\s+Front\b/i.test(clean)) return false;
+  if (
+    /\b(?:Fanart|Reconstructed|Custom|Mockup|3D|Back|Spine|Flyer|Screenshot|Banner|Clear\s*Logo|Disc|Cart|Advertisement|Arcade)\b/i.test(
+      clean
+    )
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * 2. LaunchBox Games Database (Official Front Box Art ONLY — Near-Exact Title Match)
  */
 async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
   const lbPlatform = LAUNCHBOX_PLATFORMS[platform] || '';
@@ -180,28 +221,27 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
   if (!searchResp.ok) return [];
   const searchHtml = await searchResp.text();
 
-  // Find the top matching /games/details/{id}-{slug} link
-  const linkRegex = /href=["'](?:https:\/\/gamesdb\.launchbox-app\.com)?\/games\/details\/(\d+-[a-z0-9-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  const linkRegex =
+    /href=["'](?:https:\/\/gamesdb\.launchbox-app\.com)?\/games\/details\/(\d+-[a-z0-9-]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let bestSlug = '';
   let bestTitle = name;
   let match;
 
   while ((match = linkRegex.exec(searchHtml)) !== null) {
     const slug = match[1];
-    const rawText = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const headingMatch = match[2].match(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i);
+    const rawText = (headingMatch ? headingMatch[1] : match[2]).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     const slugReadable = slug.replace(/^\d+-/, '').replace(/-/g, ' ');
-    const candidateTitle = rawText || slugReadable;
 
-    if (isTitleMatch(name, candidateTitle) || isTitleMatch(name, slugReadable)) {
+    if (isNearExactTitleMatch(name, slugReadable) || (rawText && isNearExactTitleMatch(name, rawText))) {
       bestSlug = slug;
-      bestTitle = rawText || name;
+      bestTitle = rawText && rawText.length <= 80 && !ROMHACK_OR_UNOFFICIAL_RE.test(rawText) ? rawText : name;
       break;
     }
   }
 
   if (!bestSlug) return [];
 
-  // Fetch the dedicated /games/images/{id}-{slug} page where categorized sections live
   const imagesUrl = `https://gamesdb.launchbox-app.com/games/images/${bestSlug}`;
   const imagesResp = await fetch(imagesUrl, {
     headers: {
@@ -213,42 +253,24 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
   if (!imagesResp.ok) return [];
   const imagesHtml = await imagesResp.text();
 
-  // Slice strictly from the "Box - Front" section header until the next media category heading
-  const frontHeaderMatch = /<h[1-6][^>]*>\s*Box\s*-\s*Front\s*<\/h[1-6]>/i.exec(imagesHtml);
-  let targetHtml = '';
-
-  if (frontHeaderMatch) {
-    const afterFront = imagesHtml.slice(frontHeaderMatch.index + frontHeaderMatch[0].length);
-    const nextHeaderMatch = /<h[1-6][^>]*>\s*(?:Box\s*-|Fanart|Clear\s*Logo|Banner|Screenshot|Cart|Disc|Advertisement|Flyer|Manual|Arcade|Steam|Epic)/i.exec(afterFront);
-    targetHtml = nextHeaderMatch ? afterFront.slice(0, nextHeaderMatch.index) : afterFront.slice(0, 25000);
-  } else {
-    // Fallback if headings use non-h tags: locate "Box - Front" text boundary directly
-    const textHeaderMatch = />\s*Box\s*-\s*Front\s*</i.exec(imagesHtml);
-    if (textHeaderMatch) {
-      const afterFront = imagesHtml.slice(textHeaderMatch.index + textHeaderMatch[0].length);
-      const nextSectionMatch = />\s*(?:Box\s*-\s*(?:Back|3D|Spine)|Fanart|Clear\s*Logo|Banner|Screenshot|Cart|Disc|Advertisement|Flyer)\b/i.exec(afterFront);
-      targetHtml = nextSectionMatch ? afterFront.slice(0, nextSectionMatch.index) : afterFront.slice(0, 25000);
-    }
-  }
-
-  if (!targetHtml) return [];
-
   const candidates = [];
   const seenUrls = new Set();
 
-  // Extract full-res image URLs exclusively inside the sliced Box - Front section
-  const urlRegex = /https:\/\/images\.launchbox-app\.com\/[a-zA-Z0-9/_-]+\.(?:jpg|jpeg|png|webp)/gi;
-  while ((match = urlRegex.exec(targetHtml)) !== null) {
-    const imgUrl = match[0];
+  const cardPairRegex =
+    /<a[^>]+href=["'](https:\/\/images\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["'][^>]*>([\s\S]*?)<\/a>([\s\S]{0,350}?)(?=<a[^>]+href=["']https:\/\/images\.launchbox-app\.com\/|<\/section>|<\/main>|$)/gi;
+
+  while ((match = cardPairRegex.exec(imagesHtml)) !== null) {
+    const imgUrl = match[1];
+    const insideAnchor = match[2] || '';
+    const trailingCaption = match[3] || '';
+    const cardLabel = `${insideAnchor} ${trailingCaption}`;
+
+    if (!isStrictOfficialBoxFront(cardLabel)) continue;
     if (seenUrls.has(imgUrl)) continue;
     seenUrls.add(imgUrl);
 
-    // Check immediate surrounding text (within 250 chars) for region tags like (North America) or (Europe)
-    const contextSnippet = targetHtml.slice(Math.max(0, match.index - 120), match.index + imgUrl.length + 220).replace(/<[^>]+>/g, ' ');
-    if (/Fanart|Reconstructed|Custom|Mockup/i.test(contextSnippet)) continue;
-
     let regionLabel = 'Front';
-    const regionMatch = contextSnippet.match(/\((North America|United States|Europe|United Kingdom|Japan|World|Australia|Germany|France|Spain|Italy|Brazil)\)/i);
+    const regionMatch = cardLabel.match(/Box\s*-?\s*Front\s*\(([^)]+)\)/i);
     if (regionMatch) regionLabel = regionMatch[1].trim();
 
     candidates.push({
@@ -259,7 +281,35 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
     });
   }
 
-  // Sort by user's preferred region and return up to 3 Official Front Box Art covers
+  if (candidates.length === 0) {
+    const imgTagRegex = /<img[^>]+>/gi;
+    while ((match = imgTagRegex.exec(imagesHtml)) !== null) {
+      const tag = match[0];
+      const altMatch = tag.match(/\b(?:alt|title)=["']([^"']+)["']/i);
+      if (!altMatch || !isStrictOfficialBoxFront(altMatch[1])) continue;
+
+      const srcMatch = tag.match(
+        /\b(?:data-src|src)=["'](https:\/\/images\.launchbox-app\.com\/[^"']+\.(?:jpg|jpeg|png|webp))["']/i
+      );
+      if (!srcMatch) continue;
+
+      const imgUrl = srcMatch[1];
+      if (seenUrls.has(imgUrl)) continue;
+      seenUrls.add(imgUrl);
+
+      let regionLabel = 'Front';
+      const regionMatch = altMatch[1].match(/Box\s*-?\s*Front\s*\(([^)]+)\)/i);
+      if (regionMatch) regionLabel = regionMatch[1].trim();
+
+      candidates.push({
+        artUrl: imgUrl,
+        title: bestTitle,
+        regionLabel,
+        source: `LaunchBox (${regionLabel})`
+      });
+    }
+  }
+
   const prefList = REGION_ORDER[preferredRegion] || REGION_ORDER.USA;
   candidates.sort((a, b) => {
     const idxA = prefList.findIndex((r) => a.regionLabel.toLowerCase().includes(r.toLowerCase()));
@@ -274,6 +324,34 @@ async function handleLaunchBox(name, platform, preferredRegion = 'USA') {
     title,
     source
   }));
+}
+
+function isWidescreenFanartDimensions(bytes, contentType) {
+  try {
+    if (contentType.includes('png') && bytes.length >= 24) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const w = view.getUint32(16, false);
+      const h = view.getUint32(20, false);
+      if (w > 0 && h > 0 && w / h > 1.55) return true;
+    } else if ((contentType.includes('jpeg') || contentType.includes('jpg')) && bytes.length >= 16) {
+      let i = 2;
+      while (i + 9 < bytes.length) {
+        if (bytes[i] !== 0xff) break;
+        const marker = bytes[i + 1];
+        const len = (bytes[i + 2] << 8) | bytes[i + 3];
+        if (marker >= 0xc0 && marker <= 0xc3) {
+          const h = (bytes[i + 5] << 8) | bytes[i + 6];
+          const w = (bytes[i + 7] << 8) | bytes[i + 8];
+          if (w > 0 && h > 0 && w / h > 1.55) return true;
+          break;
+        }
+        i += 2 + len;
+      }
+    }
+  } catch {
+    // Ignore dimension parse errors
+  }
+  return false;
 }
 
 /**
@@ -314,9 +392,14 @@ async function handleProxyImage(rawUrl) {
   }
 
   const contentType = imgResp.headers.get('Content-Type') || 'image/jpeg';
-  const body = await imgResp.arrayBuffer();
+  const buf = await imgResp.arrayBuffer();
+  const bytes = new Uint8Array(buf);
 
-  return new Response(body, {
+  if (parsed.hostname.includes('launchbox-app.com') && isWidescreenFanartDimensions(bytes, contentType)) {
+    return new Response('Rejected widescreen fanart', { status: 422 });
+  }
+
+  return new Response(buf, {
     status: 200,
     headers: {
       'Content-Type': contentType,
