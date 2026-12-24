@@ -1,7 +1,7 @@
 /**
  * RetroVault Keyless & Hybrid Artwork/Metadata Scrapers (scrapers.js)
  *
- * Works seamlessly with your original index.html (zero HTML changes needed):
+ * Works seamlessly with index.html and systems.js:
  *  1. Libretro Thumbnails (Regional Boxarts & GitHub Tree Fuzzy Index)
  *  2. TheGamesDB (via /api/scrape?action=tgdb + optional API v1.1 support)
  *  3. LaunchBox Games Database (Front Box Art ONLY, throttled & cached via /api/scrape?action=launchbox)
@@ -16,7 +16,7 @@
     World: ['(World)', '(USA, Europe)', '(USA)', '(Europe)', '(Japan)']
   };
 
-  const TGDB_PLATFORM_SLUGS = {
+  const FALLBACK_TGDB_PLATFORM_SLUGS = {
     NES: { id: 7, slug: 'nintendo-entertainment-system-nes' },
     SNES: { id: 6, slug: 'super-nintendo-snes' },
     GB: { id: 4, slug: 'nintendo-game-boy' },
@@ -25,17 +25,20 @@
     Genesis: { id: 36, slug: 'sega-genesis' }
   };
 
+  function getTgdbPlatformInfo(systemLabel) {
+    const regMap = window.RETROVAULT_SYSTEMS?.TGDB_PLATFORM_SLUGS;
+    return (regMap && regMap[systemLabel]) || FALLBACK_TGDB_PLATFORM_SLUGS[systemLabel] || null;
+  }
+
   const ROMHACK_OR_UNOFFICIAL_RE =
     /\b(?:hack|romhack|rom\s*hack|fangame|fan\s*game|fan\s*made|homebrew|bootleg|pirate|unlicensed|unl|proto|prototype|beta|demo|sample|kiosk|translation|translated|redux|kaizo|randomizer)\b/i;
 
   const TITLE_STOP_WORDS = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'to']);
 
-  // In-memory caches to keep scraping fast and prevent LaunchBox rate limits
   const repoTreeCache = new Map();
   const tgdbQueryCache = new Map();
   const launchboxQueryCache = new Map();
 
-  // Sequential queue with cooldown for LaunchBox so we never trigger 429 rate limits
   let lbQueueTail = Promise.resolve();
   let lastLbRequestTs = 0;
   const LB_MIN_INTERVAL_MS = 1200;
@@ -81,12 +84,6 @@
     return tokens.filter((t) => /^\d+$/.test(t));
   }
 
-  /**
-   * Universal near-exact title verification across all games & series:
-   * - Rejects ROM hacks, fan games, homebrew, bootlegs, prototypes, demos, and translations
-   * - Enforces exact parity on numeric/Roman-numeral sequel identifiers across any franchise
-   * - Requires high bidirectional token overlap so sequels, prequels, and spin-offs never cross-match
-   */
   function isNearExactTitleMatch(queryTitle, candidateTitle) {
     const rawCand = String(candidateTitle || '');
     if (ROMHACK_OR_UNOFFICIAL_RE.test(rawCand)) return false;
@@ -149,9 +146,6 @@
     return rawUrl;
   }
 
-  /**
-   * 1. Build region-prioritized Libretro thumbnail candidates
-   */
   function buildRegionOrderedLibretroCandidates(opts) {
     const {
       noExt,
@@ -186,7 +180,7 @@
 
     if (exSan && exSan !== base) {
       addCandidate(
-        `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(exSan)}.png`,
+        `https://githubusercontent.com{repo}/master/Named_Boxarts/${encodeURIComponent(exSan)}.png`,
         noExt,
         'Libretro Exact'
       );
@@ -194,7 +188,7 @@
 
     for (const aliasName of extraExact) {
       addCandidate(
-        `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(aliasName)}.png`,
+        `https://githubusercontent.com{repo}/master/Named_Boxarts/${encodeURIComponent(aliasName)}.png`,
         aliasName,
         'Libretro Alias'
       );
@@ -205,13 +199,13 @@
       for (const tag of regionTags) {
         const fullName = `${titleCandidate} ${tag}`;
         addCandidate(
-          `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(fullName)}.png`,
+          `https://githubusercontent.com{repo}/master/Named_Boxarts/${encodeURIComponent(fullName)}.png`,
           fullName,
           `Libretro ${tag.replace(/[()]/g, '')}`
         );
       }
       addCandidate(
-        `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(titleCandidate)}.png`,
+        `https://githubusercontent.com{repo}/master/Named_Boxarts/${encodeURIComponent(titleCandidate)}.png`,
         titleCandidate,
         'Libretro'
       );
@@ -220,9 +214,6 @@
     return results;
   }
 
-  /**
-   * 2. Fuzzy index lookup against Libretro's GitHub repository file tree (Near-Exact Only)
-   */
   async function getRepoBoxartIndex(repo) {
     if (!repo) return [];
     if (repoTreeCache.has(repo)) return repoTreeCache.get(repo);
@@ -261,7 +252,7 @@
           score: bestScore,
           dbName: fileBase,
           source: 'Libretro Index',
-          url: `https://raw.githubusercontent.com/libretro-thumbnails/${repo}/master/Named_Boxarts/${encodeURIComponent(fileBase)}.png`
+          url: `https://githubusercontent.com{repo}/master/Named_Boxarts/${encodeURIComponent(fileBase)}.png`
         });
       }
     }
@@ -270,9 +261,6 @@
     return scored.slice(0, 12);
   }
 
-  /**
-   * 3. LaunchBox Games Database (Front Box Art ONLY, Rate-Limit Safe via /api/scrape)
-   */
   async function queryLaunchBoxFrontBox(game, settings = {}) {
     if (!game?.title) return [];
     const region = settings.preferredRegion || 'USA';
@@ -306,121 +294,102 @@
     return task;
   }
 
-  /**
-   * 4. Combined TheGamesDB + LaunchBox (Front Box Art) Lookup
-   *    Called automatically by your existing index.html without any HTML changes!
-   */
   async function queryTheGamesDbAll(game, settings = {}) {
     if (!game?.title) return [];
-    const cacheKey = `${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'keyless'}:${settings.preferredRegion || 'USA'}`;
-    if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
-
-    const task = (async () => {
-      const platformInfo = TGDB_PLATFORM_SLUGS[game.system];
-      const results = [];
-      const seen = new Set();
-
-      const pushResult = (artUrl, title, source) => {
-        if (!artUrl || seen.has(artUrl)) return;
-        seen.add(artUrl);
-        results.push({ artUrl, title: title || game.title, source });
-      };
-
-      const tgdbPromise = (async () => {
-        const tgdbItems = [];
-        // Optional official API v1.1 if user provided a key
-        if (settings.tgdbApiKey && settings.tgdbApiKey.trim()) {
-          try {
-            const params = new URLSearchParams({
-              apikey: settings.tgdbApiKey.trim(),
-              name: game.title,
-              include: 'boxart'
-            });
-            if (platformInfo?.id) params.set('filter[platform]', String(platformInfo.id));
-
-            const resp = await fetch(`https://api.thegamesdb.net/v1.1/Games/ByGameName?${params.toString()}`);
-            if (resp.ok) {
-              const json = await resp.json();
-              const gamesList = json?.data?.games || [];
-              const boxartMap = json?.include?.boxart?.data || {};
-              const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
-
-              if (baseUrl) {
-                for (const g of gamesList.slice(0, 8)) {
-                  const candidateName = g.game_title || '';
-                  if (!isNearExactTitleMatch(game.title, candidateName)) continue;
-
-                  const arts = boxartMap[String(g.id)] || [];
-                  for (const a of arts) {
-                    if (a.type === 'boxart' && a.filename) {
-                      const side = a.side === 'back' ? 'Back' : 'Front';
-                      tgdbItems.push({
-                        artUrl: `${baseUrl}${a.filename}`,
-                        title: candidateName || game.title,
-                        source: `TheGamesDB (${side})`
-                      });
-                    }
-                  }
-                }
-              }
-            }
-          } catch (e) {
-            // Fall through to /api/scrape keyless lookup
-          }
-        }
-
-        // Keyless server-side lookup via Cloudflare Pages Function (/api/scrape?action=tgdb)
-        if (tgdbItems.length === 0) {
-          try {
-            const params = new URLSearchParams({
-              action: 'tgdb',
-              name: game.title,
-              platform: game.system || ''
-            });
-            const resp = await fetch(`/api/scrape?${params.toString()}`);
-            if (resp.ok) {
-              const json = await resp.json();
-              for (const item of json.results || []) {
-                if (item.title && !isNearExactTitleMatch(game.title, item.title)) continue;
-                tgdbItems.push({
-                  artUrl: item.artUrl,
-                  title: item.title || game.title,
-                  source: item.source || 'TheGamesDB'
-                });
-              }
-            }
-          } catch (e) {
-            // Ignore network errors
-          }
-        }
-        return tgdbItems;
-      })();
-
-      const lbPromise = queryLaunchBoxFrontBox(game, settings);
-
-      const [tgdbItems, lbItems] = await Promise.all([tgdbPromise, lbPromise]);
-
-      for (const item of tgdbItems) {
-        if (item.source.includes('Front')) pushResult(item.artUrl, item.title, item.source);
-      }
-      for (const item of lbItems) {
-        pushResult(item.artUrl, item.title, item.source);
-      }
-      for (const item of tgdbItems) {
-        if (!item.source.includes('Front')) pushResult(item.artUrl, item.title, item.source);
-      }
-
-      return results;
-    })();
-
-    tgdbQueryCache.set(cacheKey, task);
-    return task;
-  }
-
-  window.RetroVaultScrapers = {
-    buildRegionOrderedLibretroCandidates,
-    findFuzzyRepoBoxarts,
-    queryTheGamesDbAll,
-    queryLaunchBoxFrontBox
-  };
+const cacheKey = ${game.system}:${normalizeText(game.title)}:${settings.tgdbApiKey || 'keyless'}:${settings.preferredRegion || 'USA'};
+if (tgdbQueryCache.has(cacheKey)) return tgdbQueryCache.get(cacheKey);
+const task = (async () => {
+const platformInfo = getTgdbPlatformInfo(game.system);
+const results = [];
+const seen = new Set();
+const pushResult = (artUrl, title, source) => {
+if (!artUrl || seen.has(artUrl)) return;
+seen.add(artUrl);
+results.push({ artUrl, title: title || game.title, source });
+};
+const tgdbPromise = (async () => {
+const tgdbItems = [];
+if (settings.tgdbApiKey && settings.tgdbApiKey.trim()) {
+try {
+const params = new URLSearchParams({
+apikey: settings.tgdbApiKey.trim(),
+name: game.title,
+include: 'boxart'
+});
+if (platformInfo?.id) params.set('filter[platform]', String(platformInfo.id));
+const resp = await fetch(https://thegamesdb.net{params.toString()});
+if (resp.ok) {
+const json = await resp.json();
+const gamesList = json?.data?.games || [];
+const boxartMap = json?.include?.boxart?.data || {};
+const baseUrl = json?.include?.boxart?.base_url?.medium || json?.include?.boxart?.base_url?.original || '';
+if (baseUrl) {
+for (const g of gamesList.slice(0, 8)) {
+const candidateName = g.game_title || '';
+if (!isNearExactTitleMatch(game.title, candidateName)) continue;
+const arts = boxartMap[String(g.id)] || [];
+for (const a of arts) {
+if (a.type === 'boxart' && a.filename) {
+const side = a.side === 'back' ? 'Back' : 'Front';
+tgdbItems.push({
+artUrl: ${baseUrl}${a.filename},
+title: candidateName || game.title,
+source: TheGamesDB (${side})
+});
+}
+}
+}
+}
+}
+} catch (e) {
+// Fall through to /api/scrape keyless lookup
+}
+}
+if (tgdbItems.length === 0) {
+try {
+const params = new URLSearchParams({
+action: 'tgdb',
+name: game.title,
+platform: game.system || ''
+});
+const resp = await fetch(/api/scrape?${params.toString()});
+if (resp.ok) {
+const json = await resp.json();
+for (const item of json.results || []) {
+if (item.title && !isNearExactTitleMatch(game.title, item.title)) continue;
+tgdbItems.push({
+artUrl: item.artUrl,
+title: item.title || game.title,
+source: item.source || 'TheGamesDB'
+});
+}
+}
+} catch (e) {
+// Ignore network errors
+}
+}
+return tgdbItems;
+})();
+const lbPromise = queryLaunchBoxFrontBox(game, settings);
+const [tgdbItems, lbItems] = await Promise.all([tgdbPromise, lbPromise]);
+for (const item of tgdbItems) {
+if (item.source.includes('Front')) pushResult(item.artUrl, item.title, item.source);
+}
+for (const item of lbItems) {
+pushResult(item.artUrl, item.title, item.source);
+}
+for (const item of tgdbItems) {
+if (!item.source.includes('Front')) pushResult(item.artUrl, item.title, item.source);
+}
+return results;
+})();
+tgdbQueryCache.set(cacheKey, task);
+return task;
+}
+window.RetroVaultScrapers = {
+buildRegionOrderedLibretroCandidates,
+findFuzzyRepoBoxarts,
+queryTheGamesDbAll,
+queryLaunchBoxFrontBox
+};
 })();
